@@ -6360,7 +6360,7 @@ function LKzimmer(S){const t=S.t,p=S.p,LT=S.LT,ni=LKe(p,'ni',p.night),dy=LKe(p,'
       /* the bundle he took from the trunk stays in his hand while he reads, standing or sitting */
       const Wp=n=>(p.lkTo===n?k:0)+(p.lkFr===n?1-k:0),hb=Wp(2)+Wp(3);
       if(ws>.02)fiShadow(x,y,.56*.3,L(x,y-.3),0,.26*ws*lit);
-      const fig=()=>fiPerson(x,y,.56,L(x,y-.3),{cos:LKCOS,pose:M?M.a:PO[p.lkTo],mix:M?{pose:M.b,k:M.k,step:M.step,arm:M.arm}:undefined,yaw,t,seed:21,shadow:false,hold:hb>.5?'bookL':undefined});
+      const fig=()=>fiPerson(x,y,.56,L(x,y-.3),{cos:LKCOS,pose:M?M.a:PO[p.lkTo],mix:M?{pose:M.b,k:M.k,step:M.step,arm:M.arm}:undefined,yaw,t,seed:21,shadow:false,hold:(up?k>.66:dn&&p.lkTo!==3?k<.1:hb>.5)?'bookL':undefined});
       if(lit<.98)stFade(lit,x-.32,y-.66,x+.32,y+.06,fig);else fig()}
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.05});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.4})})}
 

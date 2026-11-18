@@ -8380,7 +8380,7 @@ function mgSevilla(S){const LT=S.LT,V=MGY,t=S.t,sg=Math.round(S.F);
     for(const[X,Z]of[[11,8],[11.8,8.6],[-9,10.5],[13,10]]){const p=mgYP(X,Z),s=1/Z;g.fillStyle=mgF('116,80,52',LT,.6);rr(p[0]-.3*s,p[1]-.85*s,.6*s,.85*s,.1*s);g.fill()}},sg);
   /* the procession and the people watching (every frame) */
   /* the line and the people watching: every frame while it walks; standing, painted once into a cache and only the flames live */
-  const w=mgWalk(S);if(w[1]){S.cache('watch',1,Q=>mgProcession(S,0,0,1,2),sg);S.layer(1,()=>mgProcession(S,w[0],1,0,1))}else{S.cache('crowd',1,Q=>mgProcession(S,w[0],0,1),sg);S.layer(1,()=>mgFlames(S))}
+  const w=mgWalk(S),mgk=fiRamp(S.p,'mgMv',w[1],.4);if(w[1]||mgk>0){S.cache('watch',1,Q=>mgProcession(S,0,0,1,2),sg);S.layer(1,()=>mgProcession(S,w[0],1,0,1))}else{S.cache('crowd',1,Q=>mgProcession(S,w[0],0,1),sg);S.layer(1,()=>mgFlames(S))}
   S.cache('grain',0,Q=>{kuGrain(Q.x0,Q.y0,Q.w,Q.h,LT,{a:.03})});mgCount(S)}
 /* where the head of the line is: a step with `walk:[from, to, seconds]` walks it (eased to a stop), every other moment it stands at MGWALK0 */
 function mgWalk(S){const st=S.step,w=st&&st.q&&st.q.walk;if(!w)return[MGWALK0,0];const u=clamp((NOW-st.t0-.5)/w[2]);return[lerp(w[0],w[1],RM?1:easeO(u)),u<1&&!RM]}
@@ -8403,7 +8403,7 @@ function mgFlames(S){const LT=S.LT,t=S.t,st=S.step,ct=st&&st.id==='achtzehn'?NOW
 function mgFlame(hx,hy,k,i,LT,t,ct){kuFlame(hx,hy-.32*k,.075*k,LT,{t,seed:i});
   /* counted: a warm halo swells at his candle and stays, softer */
   if(ct>=0){const c0=.8+i*.24,kk=smooth(c0,c0+.3,ct),pk=kk*(1-.6*smooth(c0+.3,c0+1.2,ct));if(kk>.01)kuEll(hx,hy-.34*k,.5*k,.5*k,'255,206,130',.55*pk,.3)}}
-function mgProcession(S,head,moving,still,who=0){const LT=S.LT,t=still?0:S.t,L=[],st=S.step,ct=st&&st.id==='achtzehn'?NOW-st.t0:-1;if(still&&who!==2)MGFL=[];
+function mgProcession(S,head,moving,still,who=0){const mgMk=still?(moving?1:0):(S.p.mgMv==null?1:S.p.mgMv);const LT=S.LT,t=still?0:S.t,L=[],st=S.step,ct=st&&st.id==='achtzehn'?NOW-st.t0:-1;if(still&&who!==2)MGFL=[];
   /* eighteen men, two by two, 2.4 m between the pairs; Elcano at the head */
   if(who!==2)for(let i=0;i<18;i++){const s=head-Math.floor(i/2)*2.4-(i%2)*.4,q=mgPathAt(s);if(s<0)continue;const side=(i%2?.7:-.7),X=q[0]+(q[3]===0?side:0),Z=q[1]+(q[3]!==0?side*.6:0);L.push([Z,X,q[2],i,q[3],s])}
   /* the people of Triana watching, on both sides of the way */
@@ -8411,7 +8411,7 @@ function mgProcession(S,head,moving,still,who=0){const LT=S.LT,t=still?0:S.t,L=[
   if(who!==1)for(const w of W)L.push([w[1],w[0],0,-1,w]);L.sort((a,b)=>b[0]-a[0]);
   for(const e of L){const[Z,X,Y]=e,p=mgYP(X,Z,Y),h=1.7/Z;
     if(e[3]<0){const w=e[4];fiPerson(p[0],p[1],(w[2]==='wom'?1.58:1.7)/Z,LT,{cos:w[2]==='wom'?MGCOS2.wom:w[2],pose:'stand',view:'q',face:w[4],t,seed:w[3]+40});continue}
-    const dir=e[4]===0?0:e[4],r=fiPerson(p[0],p[1],h*(e[3]%3?1:.97),LT,{cos:MGCOS2.shirt,pose:moving?'walk':'stand',view:dir===0?'front':'side',face:dir<0?-1:1,ph:e[5]/1.4+e[3]*.37,t,seed:e[3]+11});
+    const dir=e[4]===0?0:e[4],r=fiPerson(p[0],p[1],h*(e[3]%3?1:.97),LT,{cos:MGCOS2.shirt,pose:'stand',mix:{pose:'walk',k:mgMk,raw:1},view:dir===0?'front':'side',face:dir<0?-1:1,ph:e[5]/1.4+e[3]*.37,t,seed:e[3]+11});
     /* the candle in his right hand, its flame breathing */
     if(r&&r.hand){const k=1/Z,hx=r.hand[0],hy=r.hand[1];g.fillStyle=mgF('240,232,206',LT,.8);g.fillRect(hx-.016*k,hy-.32*k,.032*k,.36*k);
       if(still)MGFL.push([hx,hy,k,e[3]]);else mgFlame(hx,hy,k,e[3],LT,t,ct)}}}
