@@ -2900,9 +2900,55 @@ const FI_POSE={
   crouch:(ph,q)=>({l:.36,hd:.18,R:[1.75,2.25,.18,-.1],L:[1.6,2.2,.14,0],aR:{p:[.34,.06,.12]},aL:{p:[.26,.2,-.1]}}),
   sitEdge:(ph,q)=>({l:.08,hd:.25,seat:.0,R:[1.48,1.35+.12*Math.sin(q.t*.5),.06],L:[1.48,1.4-.12*Math.sin(q.t*.5+.8),.05],aR:{p:[-.02,.08,.17]},aL:{p:[-.02,.08,-.17]}}),
   float:(ph,q)=>({fly:.42,l:.08+.04*Math.sin(q.t*.3),hd:.0,R:[.35,.6,.08],L:[.25,.5,.06],aR:[.6,.7,.25],aL:[.4,.9,.2]})};
-/* blend two poses at the level of joints (k 0 → a, 1 → b) */
-function fiSkelMix(a,b,k){const o={hp:lerp(a.hp,b.hp,k),u:fiL3(a.u,b.u,k),fw:fiL3(a.fw,b.fw,k)};for(const n of['P','N','Hc'])o[n]=fiL3(a[n],b[n],k);
-  for(const s of['R','L','aR','aL']){o[s]={};for(const n in a[s])o[s][n]=fiL3(a[s][n],b[s][n],k)}return o}
+/* blend two poses at the level of joints (k 0 → a, 1 → b). Bones keep their length: the end of a limb swings on an arc around its root
+   and the middle joint is solved again. k is a number, or an object of clocks {b body, h head, aR, aL, R, L, py hip height, lean extra
+   forward lean in rad} so that the parts start and land at different moments (fiStage makes one from a single progress). */
+const fiSub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],fiLen=a=>Math.hypot(a[0],a[1],a[2]);
+function fiNL(a,b,k){/* blend two vectors by direction (on an arc) and by length */
+  const la=fiLen(a),lb=fiLen(b);if(la<1e-6||lb<1e-6)return fiL3(a,b,k);
+  const c=clamp((a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(la*lb),-1,1),w=Math.acos(c),L=lerp(la,lb,k);if(w<1e-3)return fiL3(a,b,k);
+  if(w>2.6){/* nearly opposite: go round the front of the body, never through the root */
+    const m=[a[0]/la+b[0]/lb+1.2,a[1]/la+b[1]/lb,a[2]/la+b[2]/lb],ml=fiLen(m),M=[m[0]/ml*la,m[1]/ml*la,m[2]/ml*la],M2=[m[0]/ml*lb,m[1]/ml*lb,m[2]/ml*lb];
+    const v=k<.5?fiNL(a,M,k*2):fiNL(M2,b,k*2-1),vl=fiLen(v)||1;return[v[0]/vl*L,v[1]/vl*L,v[2]/vl*L]}
+  const s=Math.sin(w),p=Math.sin((1-k)*w)/s/la*L,q=Math.sin(k*w)/s/lb*L;return[a[0]*p+b[0]*q,a[1]*p+b[1]*q,a[2]*p+b[2]*q]}
+function fiTwo(S,T,l1,l2,hint){/* a chain of two bones from S toward T: [middle joint on the side of hint, the end it reaches] */
+  const d=fiSub(T,S);let L=fiLen(d)||1e-9;const u=[d[0]/L,d[1]/L,d[2]/L];L=clamp(L,Math.abs(l1-l2)+1e-4,l1+l2-1e-4);
+  const a=(l1*l1-l2*l2+L*L)/(2*L),h=Math.sqrt(Math.max(0,l1*l1-a*a)),q=fiSub(hint,S),dt=q[0]*u[0]+q[1]*u[1]+q[2]*u[2];
+  let p=[q[0]-u[0]*dt,q[1]-u[1]*dt,q[2]-u[2]*dt],pl=fiLen(p);if(pl<1e-6){p=[0,-1,0];pl=1}
+  return[[S[0]+u[0]*a+p[0]/pl*h,S[1]+u[1]*a+p[1]/pl*h,S[2]+u[2]*a+p[2]/pl*h],[S[0]+u[0]*L,S[1]+u[1]*L,S[2]+u[2]*L]]}
+function fiSkelMix(a,b,k){const K=typeof k=='number'?{b:k,h:k,aR:k,aL:k,R:k,L:k}:k,kb=K.b,o={hp:lerp(a.hp,b.hp,K.h)};
+  const le=K.lean||0,cl=Math.cos(le),sl=Math.sin(le),rot=v=>le?[v[0]*cl+v[1]*sl,v[1]*cl-v[0]*sl,v[2]]:v;
+  o.P=fiL3(a.P,b.P,kb);if(K.py!=null)o.P[1]=lerp(a.P[1],b.P[1],K.py);
+  const sp=rot(fiNL(fiSub(a.N,a.P),fiSub(b.N,b.P),kb)),sn=fiLen(sp)||1;o.N=fiV(o.P,sp);o.u=[sp[0]/sn,sp[1]/sn,sp[2]/sn];o.fw=[o.u[1],-o.u[0],0];
+  o.Hc=fiV(o.N,rot(fiNL(fiSub(a.Hc,a.N),fiSub(b.Hc,b.N),K.h)));
+  for(const s of['aR','aL']){const A=a[s],Q=b[s],ks=K[s],S=fiV(o.P,rot(fiNL(fiSub(A.S,a.P),fiSub(Q.S,b.P),kb)));
+    const l1=lerp(fiLen(fiSub(A.E,A.S)),fiLen(fiSub(Q.E,Q.S)),kb),l2=lerp(fiLen(fiSub(A.W,A.E)),fiLen(fiSub(Q.W,Q.E)),kb);
+    const[E,W]=fiTwo(S,fiV(S,fiNL(fiSub(A.W,A.S),fiSub(Q.W,Q.S),ks)),l1,l2,fiV(S,fiNL(fiSub(A.E,A.S),fiSub(Q.E,Q.S),ks)));
+    const d=fiSub(W,E),dl=fiLen(d)||1;o[s]={S,E,W,T:[W[0]+d[0]/dl*.07,W[1]+d[1]/dl*.07,W[2]+d[2]/dl*.07]}}
+  for(const s of['R','L']){const A=a[s],Q=b[s],ks=K[s],H=fiV(o.P,fiL3(fiSub(A.H,a.P),fiSub(Q.H,b.P),kb));
+    const l1=lerp(fiLen(fiSub(A.K,A.H)),fiLen(fiSub(Q.K,Q.H)),kb),l2=lerp(fiLen(fiSub(A.A,A.K)),fiLen(fiSub(Q.A,Q.K)),kb);
+    const T=fiL3(A.A,Q.A,ks);if(K.step){const f=Math.sin(Math.PI*clamp(s=='R'?ks*2:ks*2-1));T[1]+=K.step*f}
+    const[Kn,An]=fiTwo(H,T,l1,l2,fiV(H,fiNL(fiSub(A.K,A.H),fiSub(Q.K,Q.H),ks)));
+    o[s]={H,K:Kn,A:An,he:fiV(An,fiL3(fiSub(A.he,A.A),fiSub(Q.he,Q.A),ks)),to:fiV(An,fiL3(fiSub(A.to,A.A),fiSub(Q.to,Q.A),ks))}}
+  return o}
+/* one progress 0..1 (linear in time) → the clocks of the parts. The head leads, the body follows, the arm that travels farther starts
+   last and lands last with a little overshoot. Getting up or down is its own movement: the trunk leans forward first, the hips travel
+   over the feet, the height comes late on the way up and early on the way down. */
+function fiStage(k,a,b,m){const w=(t0,t1)=>clamp((k-t0)/(t1-t0)),io=easeIO,back=x=>{const y=x-1;return 1+y*y*(2.1*y+1.1)};
+  const K={h:io(w(0,.62)),b:io(w(.08,.88)),R:io(w(.1,.86)),L:io(w(.16,.92))};
+  const dR=fiLen(fiSub(fiSub(a.aR.W,a.aR.S),fiSub(b.aR.W,b.aR.S))),dL=fiLen(fiSub(fiSub(a.aL.W,a.aL.S),fiSub(b.aL.W,b.aL.S)));
+  const act=dR>=dL?'aR':'aL',oth=dR>=dL?'aL':'aR';K[act]=Math.max(dR,dL)>.12?back(w(.24,1)):io(w(.15,.95));K[oth]=io(w(.12,.9));
+  const rise=b.P[1]-a.P[1];if(Math.abs(rise)>.07){const up=rise>0,am=Math.min(1,Math.abs(rise)/.16);
+    K.b=io(w(.04,.9));K.py=up?io(w(.24,.96)):io(w(.04,.78));K.h=io(w(up?.1:0,.72));K.lean=.36*am*Math.sin(Math.PI*Math.pow(k,up?.8:1.25))}
+  /* a scene may set windows of its own: head, body, arm (the acting arm), arm2 (the other), legs; step: the feet lift once each */
+  if(m){if(m.head)K.h=io(w(m.head[0],m.head[1]));if(m.body)K.b=io(w(m.body[0],m.body[1]));if(m.arm)K[act]=back(w(m.arm[0],m.arm[1]));
+    if(m.arm2)K[oth]=io(w(m.arm2[0],m.arm2[1]));if(m.legs){K.R=io(w(m.legs[0],m.legs[1]-.06));K.L=io(w(m.legs[0]+.06,m.legs[1]))}
+    if(m.step)K.step=m.step===true?.035:m.step}
+  return K}
+/* helpers for a scene: a progress that runs at a fixed pace (p = the scene's own store, on = the story flag, dur seconds; back in dur2),
+   and a turn of the body inside a window of that progress */
+function fiRamp(p,key,on,dur=1.2,dur2){const to=on?1:0,d=on?dur:(dur2||dur);p[key]=p[key]==null?to:p[key]+clamp(to-p[key],-DT/d,DT/d);return p[key]}
+const fiTurn=(y0,y1,k,t0=.2,t1=.75)=>lerp(y0,y1,easeIO(clamp((k-t0)/(t1-t0))));
 
 /* ===== costumes: what makes the silhouette of a time and place =====
    Fields (colours 'r,g,b'): top the main garment · len its hem height above the ground (null: ends at the hips) · ease how loose · fl flare at the hem
@@ -2999,8 +3045,8 @@ function fiPerson(x,y,h,LT,o={}){const t=o.t||0,seed=o.seed||0,r=rng(seed*7919+1
   const pn=o.pose||'stand',pf=typeof pn=='function'?pn:FI_POSE[pn]||FI_POSE.stand,ph=o.ph!=null?o.ph:t*(o.pace||.9)+r,q={t:t+r*40,r,k:o.k};
   const mk=f=>{const P=f(ph,q);P.br=Math.sin(q.t*1.1)*.0035;if(P.idle){P.pz=(P.pz||0)+.007*Math.sin(q.t*.21);P.ss=(P.ss||0)+.005*Math.sin(q.t*.21+.6);P.hd=(P.hd||0)+.02*Math.sin(q.t*.33)}
     if(o.walk&&!P.R.p&&pn!='walk')fiWalkLegs(ph,P);return P};
-  const P=mk(pf);let J=fiSkel(P,B);if(o.mix&&o.mix.k>0){const f2=FI_POSE[o.mix.pose]||o.mix.pose;J=fiSkelMix(J,fiSkel(mk(f2),B),easeIO(clamp(o.mix.k)))}
-  const far=o.far||0;fiBegin(h,LT,far);const a=fiYaw(o),ca=Math.cos(a),sa=Math.sin(a),wind=(o.wind||0)*.03,big=fiD>1,mid=fiD>0;
+  const P=mk(pf);let J=fiSkel(P,B),fiPl=0;if(o.mix&&o.mix.k>0){const f2=FI_POSE[o.mix.pose]||o.mix.pose;const J0=J,J2=fiSkel(mk(f2),B),kq=clamp(o.mix.k);J=fiSkelMix(J0,J2,o.mix.raw?kq:fiStage(kq,J0,J2,o.mix));if(o.mix.plant)fiPl=(J0.R.A[0]+J0.L.A[0]-J.R.A[0]-J.L.A[0])/2}
+  const far=o.far||0;fiBegin(h,LT,far);const a=fiYaw(o),ca=Math.cos(a),sa=Math.sin(a);if(fiPl)x+=fiPl*ca*h;const wind=(o.wind||0)*.03,big=fiD>1,mid=fiD>0;
   const X=p=>x+(p[0]*ca-p[2]*sa)*h,Y=p=>y-p[1]*h,D=p=>p[0]*sa+p[2]*ca,lw=B.lw;
   if(o.shadow!==false&&P.fly==null)fiShadow(x+J.P[0]*ca*h,y,h*(P.seat!=null||/sit|kneel|crouch/.test(pn)?.42:.3),LT,far,.26);
   const cap=(A,Bp,wa,wb)=>fiCap(X(A),Y(A),X(Bp),Y(Bp),wa*h,wb*h);
@@ -5577,7 +5623,7 @@ function ATpeople(S,LT,hr){const t=S.t,hz=AT.hz,h=y=>kuM(y,hz,1.7),moon=ATmoonAA
   const mx=ATx(moon[1]),lookUp=moon[0]>4;
   const sv=fiPerson(3.33,.762,h(.762)*.94,LT,{cos:'sailor580',pose:'stand',face:-1,t,seed:5,build:.9});ATlampAt=sv.hand;
   fiPerson(3.16,.768,h(.768),LT,{cos:'athen340',pose:'stand',face:-1,t:t+1.3,seed:4});
-  fiPerson(2.97,.775,h(.775),LT,{cos:'athen340y',pose:lookUp?'lookUp':'stand',face:1,t:t+2.1,seed:2});
+  fiPerson(2.97,.775,h(.775),LT,{cos:'athen340y',pose:'stand',mix:{pose:'lookUp',k:fiRamp(S.p,'atLu',lookUp,1.1)},face:1,t:t+2.1,seed:2});
   fiPerson(3.06,.79,h(.79),LT,{cos:'athen340',pose:'talk',face:-1,t:t+.6,seed:11,hold:'staff'});
   fiPerson(3.24,.81,h(.81),LT,{cos:'athen340y',pose:'sitKnees',face:-1,t:t+1.7,seed:12});
   fiPerson(2.9,.825,h(.825),LT,{cos:'athen340y',pose:'point',face:1,t:t+.3,seed:7});
@@ -8192,8 +8238,8 @@ function mgPeople(S){const LT=S.LT,t=S.t,lp=mgS(0,.42,2.05),lk=mgK(0,.42),P=(U,P
   if(pu>=0){const sp=mgS(.65,2.0,.85),k=mgK(.65,2.0),fl=RM?.6:clamp(.25-ph*.9),wa=smooth(.4,1.4,pu);
     if(fl>.02&&wa>.02){g.save();g.globalAlpha=wa*fl;g.strokeStyle=mgF('170,190,214',LT,1.2);g.lineWidth=.07*k;g.lineCap='round';g.beginPath();g.moveTo(sp[0],sp[1]);g.quadraticCurveTo(sp[0]+.25*k,sp[1],sp[0]+.32*k,sp[1]+.8*k);g.stroke();g.restore()}
     const pl=mgS(1.4,2.7,0),pk=mgK(1.4,2.7),sp2=smooth(.6,5,pu);kuEll(pl[0],pl[1],(.5+1.3*sp2)*pk,(.12+.32*sp2)*pk,'255,206,150',.42*smooth(.6,2,pu),.3)}
-  let p=P(-.3,1.75);fiPerson(p[0],p[1],Hh(-.3,1.75),warm(p[0],p[1]-.12),{cos:MGCOS.sai,pose:'stand',mix:{pose:'lay',k:.3+.18*ph},view:'side',face:1,t,seed:21});
-  p=P(1.65,1.85);fiPerson(p[0],p[1],Hh(1.65,1.85),warm(p[0],p[1]-.12),{cos:MGCOS.sai,pose:'stand',mix:{pose:'lay',k:.3-.18*ph},view:'q',face:-1,t:t+1.3,seed:24});
+  let p=P(-.3,1.75);fiPerson(p[0],p[1],Hh(-.3,1.75),warm(p[0],p[1]-.12),{cos:MGCOS.sai,pose:'stand',mix:{pose:'lay',k:easeIO(.3+.18*ph),raw:1},view:'side',face:1,t,seed:21});
+  p=P(1.65,1.85);fiPerson(p[0],p[1],Hh(1.65,1.85),warm(p[0],p[1]-.12),{cos:MGCOS.sai,pose:'stand',mix:{pose:'lay',k:easeIO(.3-.18*ph),raw:1},view:'q',face:-1,t:t+1.3,seed:24});
   /* Albo with the log book and Elcano talking, by the forecastle */
   p=P(6.4,1.3);fiPerson(p[0],p[1],Hh(6.4,1.3,1.66),LT,{cos:MGCOS.sai,pose:'read',view:'q',face:1,t,seed:27});
   p=P(6.0,-.3);fiPerson(p[0],p[1],Hh(6.0,-.3,1.72),LT,{cos:MGCOS.elc,pose:'talk',view:'q',face:-1,t,seed:5});
@@ -9063,7 +9109,7 @@ function zmTeam(T,n,LT,t,sd,big,sh=0){const L=ZMRL,k=Math.floor(n),u=n-k,Z=T.Z,X
   const up=smooth(0,.14,u)*(1-smooth(.86,1,u)),cu=easeIO(clamp((u-.1)/.8)),q0=-4*L+3*L*cu,Y=.05+.82*up;
   /* the two carriers at the ends of the carried rod, walking while it moves */
   const ph=(q0/1.4)%1,mixk=1-up;
-  for(const[dq,s2]of[[.6,0],[L-.6,1]]){const p=ZMP(X(q0+dq),Z+.35);men.push(fiPerson(p[0],p[1],h,LT,{cos:s2?'finn1736':'sami1736',pose:'walk',ph:ph+s2*.5,face:1,t,seed:sd+s2,mix:{pose:'lay',k:mixk*.9},shadow:true}))}
+  for(const[dq,s2]of[[.6,0],[L-.6,1]]){const p=ZMP(X(q0+dq),Z+.35);men.push(fiPerson(p[0],p[1],h,LT,{cos:s2?'finn1736':'sami1736',pose:'walk',ph:ph+s2*.5,face:1,t,seed:sd+s2,mix:{pose:'lay',k:easeIO(mixk*.9),raw:1},shadow:true}))}
   zmRod(X(q0),X(q0+L),Z+.35,Y,LT);
   /* at the front joint: one man kneels, ready to set the new rod against the line; behind, the counter with his board */
   const pk=ZMP(X(-L+.7),Z-.6);men.push(fiPerson(pk[0],pk[1],h,LT,{cos:'finn1736',pose:'kneel',face:-1,t,seed:sd+3}));
@@ -9547,7 +9593,7 @@ function PEpendulum(V,S){const LT=S.LT,p=S.p.pe||{th:PEth0,t:S.t,fan:PEfan0},b=p
   /* the post that held the cord at the start, with the burnt end hanging from it (or, before release, the cord itself) */
   const post=[PEPOST,PEC+PEPOST*Math.tan(PEth0)],pp=PEP(V,post[0],post[1],1.25),pb=PEP(V,post[0],post[1],0);
   const people=PEPEOPLE.map(q=>q.concat([0]));people.push([PELEON[0],PELEON[1],PECOS.leon,1199,1.74,1]);
-  const drawP=q=>{const[X,Z,c,sd,h,leon]=q,pt=PEP(V,X,Z,0);fiPerson(pt[0],pt[1],h/Z,LT,{cos:c,seed:sd,pose:leon&&p.hold?'point':'stand',yaw:PEyaw(X,Z),t:S.t})};
+  const drawP=q=>{const[X,Z,c,sd,h,leon]=q,pt=PEP(V,X,Z,0);fiPerson(pt[0],pt[1],h/Z,LT,{cos:c,seed:sd,pose:'stand',mix:leon?{pose:'point',k:fiRamp(S.p,'peLp',p.hold,1,.8),arm:[.25,1]}:null,yaw:PEyaw(X,Z),t:S.t})};
   for(const q of people)if(q[1]>PEC+.3&&q[5])drawP(q);   /* the visitors beyond the rim stand still: painted once in PEfar */
   PErim(V,LT,1);PEcuts(V,LT,p.th+p.fan,p.th,1);
   const bobFar=b[1]>=PEC,bob=()=>PEbob(V,LT,b[0],b[1],p.t);if(bobFar)bob();
@@ -10231,7 +10277,7 @@ const BFEX3={tab:__t('Was danach geschah'),at:'place:bruecke',cam:E=>wide?{x:1.5
    serif(c<3.5?__t('Wallace und Hampden'):__t('Alfred Russel Wallace, 1905'),(x0+x1)/2,y0+(wide?30:22),a*.9,wide?20:15,'center',INK);
    seg(x0+16,gy,x1-16,gy,a*.4,SAND,1);
    const wx=lerp(x0,x1,.22),hx=lerp(x0,x1,.78),mx=(x0+x1)/2,old=smooth(3.4,4,c);
-   fiPerson(wx,gy,fh,BFLP,{cos:BFCOS.wal,pose:old>.5?'read':'stand',view:'q',face:1,t:NOW,seed:32,shadow:false});label(__t('Wallace'),wx,gy+14,a*.85,'center',INK);
+   fiPerson(wx,gy,fh,BFLP,{cos:BFCOS.wal,pose:'stand',mix:{pose:'read',k:fiRamp(s,'wr',old>.5,1.2)},view:'q',face:1,t:NOW,seed:32,shadow:false});label(__t('Wallace'),wx,gy+14,a*.85,'center',INK);
    const ha=a*(1-smooth(3.4,3.9,c));if(ha>.02){g.save();g.globalAlpha=ha;fiPerson(hx,gy,fh*.97,BFLP,{cos:BFCOS.ham,pose:'stand',view:'q',face:-1,t:NOW,seed:41,shadow:false});g.restore();label(__t('Hampden'),hx,gy+14,ha*.85,'center',INK)}
    /* the stakes: from the referee to Wallace (1870), back again (1876) */
    const pp=c<2.5?wx+fh*.35:lerp(wx+fh*.35,hx-fh*.35,smooth(2.5,3,c)),pa=a*(1-smooth(3.6,4,c));bfPurse(pp,gy-fh*.25,wide?20:14,pa);

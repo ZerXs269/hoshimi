@@ -2621,9 +2621,55 @@ const FI_POSE={
   crouch:(ph,q)=>({l:.36,hd:.18,R:[1.75,2.25,.18,-.1],L:[1.6,2.2,.14,0],aR:{p:[.34,.06,.12]},aL:{p:[.26,.2,-.1]}}),
   sitEdge:(ph,q)=>({l:.08,hd:.25,seat:.0,R:[1.48,1.35+.12*Math.sin(q.t*.5),.06],L:[1.48,1.4-.12*Math.sin(q.t*.5+.8),.05],aR:{p:[-.02,.08,.17]},aL:{p:[-.02,.08,-.17]}}),
   float:(ph,q)=>({fly:.42,l:.08+.04*Math.sin(q.t*.3),hd:.0,R:[.35,.6,.08],L:[.25,.5,.06],aR:[.6,.7,.25],aL:[.4,.9,.2]})};
-/* blend two poses at the level of joints (k 0 → a, 1 → b) */
-function fiSkelMix(a,b,k){const o={hp:lerp(a.hp,b.hp,k),u:fiL3(a.u,b.u,k),fw:fiL3(a.fw,b.fw,k)};for(const n of['P','N','Hc'])o[n]=fiL3(a[n],b[n],k);
-  for(const s of['R','L','aR','aL']){o[s]={};for(const n in a[s])o[s][n]=fiL3(a[s][n],b[s][n],k)}return o}
+/* blend two poses at the level of joints (k 0 → a, 1 → b). Bones keep their length: the end of a limb swings on an arc around its root
+   and the middle joint is solved again. k is a number, or an object of clocks {b body, h head, aR, aL, R, L, py hip height, lean extra
+   forward lean in rad} so that the parts start and land at different moments (fiStage makes one from a single progress). */
+const fiSub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],fiLen=a=>Math.hypot(a[0],a[1],a[2]);
+function fiNL(a,b,k){/* blend two vectors by direction (on an arc) and by length */
+  const la=fiLen(a),lb=fiLen(b);if(la<1e-6||lb<1e-6)return fiL3(a,b,k);
+  const c=clamp((a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(la*lb),-1,1),w=Math.acos(c),L=lerp(la,lb,k);if(w<1e-3)return fiL3(a,b,k);
+  if(w>2.6){/* nearly opposite: go round the front of the body, never through the root */
+    const m=[a[0]/la+b[0]/lb+1.2,a[1]/la+b[1]/lb,a[2]/la+b[2]/lb],ml=fiLen(m),M=[m[0]/ml*la,m[1]/ml*la,m[2]/ml*la],M2=[m[0]/ml*lb,m[1]/ml*lb,m[2]/ml*lb];
+    const v=k<.5?fiNL(a,M,k*2):fiNL(M2,b,k*2-1),vl=fiLen(v)||1;return[v[0]/vl*L,v[1]/vl*L,v[2]/vl*L]}
+  const s=Math.sin(w),p=Math.sin((1-k)*w)/s/la*L,q=Math.sin(k*w)/s/lb*L;return[a[0]*p+b[0]*q,a[1]*p+b[1]*q,a[2]*p+b[2]*q]}
+function fiTwo(S,T,l1,l2,hint){/* a chain of two bones from S toward T: [middle joint on the side of hint, the end it reaches] */
+  const d=fiSub(T,S);let L=fiLen(d)||1e-9;const u=[d[0]/L,d[1]/L,d[2]/L];L=clamp(L,Math.abs(l1-l2)+1e-4,l1+l2-1e-4);
+  const a=(l1*l1-l2*l2+L*L)/(2*L),h=Math.sqrt(Math.max(0,l1*l1-a*a)),q=fiSub(hint,S),dt=q[0]*u[0]+q[1]*u[1]+q[2]*u[2];
+  let p=[q[0]-u[0]*dt,q[1]-u[1]*dt,q[2]-u[2]*dt],pl=fiLen(p);if(pl<1e-6){p=[0,-1,0];pl=1}
+  return[[S[0]+u[0]*a+p[0]/pl*h,S[1]+u[1]*a+p[1]/pl*h,S[2]+u[2]*a+p[2]/pl*h],[S[0]+u[0]*L,S[1]+u[1]*L,S[2]+u[2]*L]]}
+function fiSkelMix(a,b,k){const K=typeof k=='number'?{b:k,h:k,aR:k,aL:k,R:k,L:k}:k,kb=K.b,o={hp:lerp(a.hp,b.hp,K.h)};
+  const le=K.lean||0,cl=Math.cos(le),sl=Math.sin(le),rot=v=>le?[v[0]*cl+v[1]*sl,v[1]*cl-v[0]*sl,v[2]]:v;
+  o.P=fiL3(a.P,b.P,kb);if(K.py!=null)o.P[1]=lerp(a.P[1],b.P[1],K.py);
+  const sp=rot(fiNL(fiSub(a.N,a.P),fiSub(b.N,b.P),kb)),sn=fiLen(sp)||1;o.N=fiV(o.P,sp);o.u=[sp[0]/sn,sp[1]/sn,sp[2]/sn];o.fw=[o.u[1],-o.u[0],0];
+  o.Hc=fiV(o.N,rot(fiNL(fiSub(a.Hc,a.N),fiSub(b.Hc,b.N),K.h)));
+  for(const s of['aR','aL']){const A=a[s],Q=b[s],ks=K[s],S=fiV(o.P,rot(fiNL(fiSub(A.S,a.P),fiSub(Q.S,b.P),kb)));
+    const l1=lerp(fiLen(fiSub(A.E,A.S)),fiLen(fiSub(Q.E,Q.S)),kb),l2=lerp(fiLen(fiSub(A.W,A.E)),fiLen(fiSub(Q.W,Q.E)),kb);
+    const[E,W]=fiTwo(S,fiV(S,fiNL(fiSub(A.W,A.S),fiSub(Q.W,Q.S),ks)),l1,l2,fiV(S,fiNL(fiSub(A.E,A.S),fiSub(Q.E,Q.S),ks)));
+    const d=fiSub(W,E),dl=fiLen(d)||1;o[s]={S,E,W,T:[W[0]+d[0]/dl*.07,W[1]+d[1]/dl*.07,W[2]+d[2]/dl*.07]}}
+  for(const s of['R','L']){const A=a[s],Q=b[s],ks=K[s],H=fiV(o.P,fiL3(fiSub(A.H,a.P),fiSub(Q.H,b.P),kb));
+    const l1=lerp(fiLen(fiSub(A.K,A.H)),fiLen(fiSub(Q.K,Q.H)),kb),l2=lerp(fiLen(fiSub(A.A,A.K)),fiLen(fiSub(Q.A,Q.K)),kb);
+    const T=fiL3(A.A,Q.A,ks);if(K.step){const f=Math.sin(Math.PI*clamp(s=='R'?ks*2:ks*2-1));T[1]+=K.step*f}
+    const[Kn,An]=fiTwo(H,T,l1,l2,fiV(H,fiNL(fiSub(A.K,A.H),fiSub(Q.K,Q.H),ks)));
+    o[s]={H,K:Kn,A:An,he:fiV(An,fiL3(fiSub(A.he,A.A),fiSub(Q.he,Q.A),ks)),to:fiV(An,fiL3(fiSub(A.to,A.A),fiSub(Q.to,Q.A),ks))}}
+  return o}
+/* one progress 0..1 (linear in time) → the clocks of the parts. The head leads, the body follows, the arm that travels farther starts
+   last and lands last with a little overshoot. Getting up or down is its own movement: the trunk leans forward first, the hips travel
+   over the feet, the height comes late on the way up and early on the way down. */
+function fiStage(k,a,b,m){const w=(t0,t1)=>clamp((k-t0)/(t1-t0)),io=easeIO,back=x=>{const y=x-1;return 1+y*y*(2.1*y+1.1)};
+  const K={h:io(w(0,.62)),b:io(w(.08,.88)),R:io(w(.1,.86)),L:io(w(.16,.92))};
+  const dR=fiLen(fiSub(fiSub(a.aR.W,a.aR.S),fiSub(b.aR.W,b.aR.S))),dL=fiLen(fiSub(fiSub(a.aL.W,a.aL.S),fiSub(b.aL.W,b.aL.S)));
+  const act=dR>=dL?'aR':'aL',oth=dR>=dL?'aL':'aR';K[act]=Math.max(dR,dL)>.12?back(w(.24,1)):io(w(.15,.95));K[oth]=io(w(.12,.9));
+  const rise=b.P[1]-a.P[1];if(Math.abs(rise)>.07){const up=rise>0,am=Math.min(1,Math.abs(rise)/.16);
+    K.b=io(w(.04,.9));K.py=up?io(w(.24,.96)):io(w(.04,.78));K.h=io(w(up?.1:0,.72));K.lean=.36*am*Math.sin(Math.PI*Math.pow(k,up?.8:1.25))}
+  /* a scene may set windows of its own: head, body, arm (the acting arm), arm2 (the other), legs; step: the feet lift once each */
+  if(m){if(m.head)K.h=io(w(m.head[0],m.head[1]));if(m.body)K.b=io(w(m.body[0],m.body[1]));if(m.arm)K[act]=back(w(m.arm[0],m.arm[1]));
+    if(m.arm2)K[oth]=io(w(m.arm2[0],m.arm2[1]));if(m.legs){K.R=io(w(m.legs[0],m.legs[1]-.06));K.L=io(w(m.legs[0]+.06,m.legs[1]))}
+    if(m.step)K.step=m.step===true?.035:m.step}
+  return K}
+/* helpers for a scene: a progress that runs at a fixed pace (p = the scene's own store, on = the story flag, dur seconds; back in dur2),
+   and a turn of the body inside a window of that progress */
+function fiRamp(p,key,on,dur=1.2,dur2){const to=on?1:0,d=on?dur:(dur2||dur);p[key]=p[key]==null?to:p[key]+clamp(to-p[key],-DT/d,DT/d);return p[key]}
+const fiTurn=(y0,y1,k,t0=.2,t1=.75)=>lerp(y0,y1,easeIO(clamp((k-t0)/(t1-t0))));
 
 /* ===== costumes: what makes the silhouette of a time and place =====
    Fields (colours 'r,g,b'): top the main garment · len its hem height above the ground (null: ends at the hips) · ease how loose · fl flare at the hem
@@ -2720,8 +2766,8 @@ function fiPerson(x,y,h,LT,o={}){const t=o.t||0,seed=o.seed||0,r=rng(seed*7919+1
   const pn=o.pose||'stand',pf=typeof pn=='function'?pn:FI_POSE[pn]||FI_POSE.stand,ph=o.ph!=null?o.ph:t*(o.pace||.9)+r,q={t:t+r*40,r,k:o.k};
   const mk=f=>{const P=f(ph,q);P.br=Math.sin(q.t*1.1)*.0035;if(P.idle){P.pz=(P.pz||0)+.007*Math.sin(q.t*.21);P.ss=(P.ss||0)+.005*Math.sin(q.t*.21+.6);P.hd=(P.hd||0)+.02*Math.sin(q.t*.33)}
     if(o.walk&&!P.R.p&&pn!='walk')fiWalkLegs(ph,P);return P};
-  const P=mk(pf);let J=fiSkel(P,B);if(o.mix&&o.mix.k>0){const f2=FI_POSE[o.mix.pose]||o.mix.pose;J=fiSkelMix(J,fiSkel(mk(f2),B),easeIO(clamp(o.mix.k)))}
-  const far=o.far||0;fiBegin(h,LT,far);const a=fiYaw(o),ca=Math.cos(a),sa=Math.sin(a),wind=(o.wind||0)*.03,big=fiD>1,mid=fiD>0;
+  const P=mk(pf);let J=fiSkel(P,B),fiPl=0;if(o.mix&&o.mix.k>0){const f2=FI_POSE[o.mix.pose]||o.mix.pose;const J0=J,J2=fiSkel(mk(f2),B),kq=clamp(o.mix.k);J=fiSkelMix(J0,J2,o.mix.raw?kq:fiStage(kq,J0,J2,o.mix));if(o.mix.plant)fiPl=(J0.R.A[0]+J0.L.A[0]-J.R.A[0]-J.L.A[0])/2}
+  const far=o.far||0;fiBegin(h,LT,far);const a=fiYaw(o),ca=Math.cos(a),sa=Math.sin(a);if(fiPl)x+=fiPl*ca*h;const wind=(o.wind||0)*.03,big=fiD>1,mid=fiD>0;
   const X=p=>x+(p[0]*ca-p[2]*sa)*h,Y=p=>y-p[1]*h,D=p=>p[0]*sa+p[2]*ca,lw=B.lw;
   if(o.shadow!==false&&P.fly==null)fiShadow(x+J.P[0]*ca*h,y,h*(P.seat!=null||/sit|kneel|crouch/.test(pn)?.42:.3),LT,far,.26);
   const cap=(A,Bp,wa,wb)=>fiCap(X(A),Y(A),X(Bp),Y(Bp),wa*h,wb*h);
@@ -5155,6 +5201,9 @@ function SOfade(a,x0,y0,x1,y1,fn){if(a>=.985){fn();return}if(a<=.015)return;
   g=q;try{fn()}finally{g=G}
   g.save();g.setTransform(1,0,0,1,0,0);g.globalAlpha=a;g.drawImage(c,0,0,w,h,X,Y,w,h);g.restore()}
 
+/* lying on the back, head toward the pillow: the trunk leans back to the horizontal, the knees a little raised (thigh swing above π/2 lifts
+   the knee; below it the leg would hang through the bed), the hands beside the hips */
+const SOlieg=(ph,q)=>({l:-1.5,hd:-.975,seat:0,R:[1.92,.95,.05],L:[1.84,.82,.04],aR:{p:[.12,.05,.15]},aL:{p:[.12,.05,-.15]}});
 /* ---------- the cell: what moves ---------- */
 function SOzelle(S){const LT=S.LT,t=S.t,p=S.p,ez=(k,v)=>{const to=p[v]?1:0;p[k]=p[k]==null?to:p[k]+(to-p[k])*(1-Math.exp(-DT*1.5));return p[k]};
   const w=ez('wk','wake'),kk=ez('kk','up'),d=ez('dw','dawn');
@@ -5173,26 +5222,30 @@ function SOzelle(S){const LT=S.LT,t=S.t,p=S.p,ez=(k,v)=>{const to=p[v]?1:0;p[k]=
       g.save();g.globalCompositeOperation='lighter';g.fillStyle=gl;g.fillRect(fl[0]-.7,fl[1]-.7,1.4,1.4);g.restore()}kuPool(lx-.12,.86,.55,LT,{t,a:.3});
     /* the pillow; the sleeper under his blanket, or the blanket thrown back */
     g.fillStyle='rgb(176,156,122)';g.beginPath();g.ellipse(bx0+.085,bt-.038,.062,.022,-.12,0,TAU);g.fill();
-    if(w<.98){g.save();g.globalAlpha=1-w;const hx=bx0+.105,hy=bt-.066;
+    /* Sokrates wakes: he sits up, pushes the blanket back and swings his legs over the edge of the bed (one body that moves;
+       ws runs 2.2 s). Order: the blanket thrown back, the man, the long blanket over the sleeper. */
+    const ws=fiRamp(p,'ws',p.wake,2.2,1.8),aH=1-smooth(0,.1,ws),aL=1-smooth(.4,.78,ws),aS=smooth(.5,.85,ws);
+    if(aS>.02){g.save();g.globalAlpha=aS;g.beginPath();g.moveTo(bx0+.1,bt-.02);g.bezierCurveTo(bx0+.14,bt-.08,bx0+.22,bt-.05,bx0+.27,bt-.075);g.bezierCurveTo(bx0+.33,bt-.09,bx0+.37,bt-.04,bx0+.38,bt+.03);
+      g.bezierCurveTo(bx0+.3,bt+.05,bx0+.2,bt+.028,bx0+.1,bt+.04);g.closePath();const bg=g.createLinearGradient(0,bt-.09,0,bt+.05);bg.addColorStop(0,'rgb(156,118,78)');bg.addColorStop(1,'rgb(72,52,36)');g.fillStyle=bg;g.fill();g.restore()}
+    if(aH>.02){g.save();g.globalAlpha=aH;const hx=bx0+.105,hy=bt-.066;
       /* the head on the pillow, face up: a bald skull, the grey beard on the chest */
       g.fillStyle='rgb(168,130,100)';g.beginPath();g.ellipse(hx,hy,.03,.027,0,0,TAU);g.fill();
       g.beginPath();g.moveTo(hx+.012,hy-.026);g.lineTo(hx+.022,hy-.036);g.lineTo(hx+.028,hy-.022);g.fill();
       g.fillStyle='rgb(176,172,164)';g.beginPath();g.ellipse(hx+.04,hy+.002,.026,.018,.5,0,TAU);g.fill();
-      g.fillStyle='rgb(60,44,34)';g.fillRect(hx+.006,hy-.02,.012,.0025);
+      g.fillStyle='rgb(60,44,34)';g.fillRect(hx+.006,hy-.02,.012,.0025);g.restore()}
+    if(ws>.04){const[sx,sy]=SO.so,mv=easeIO(clamp((ws-.3)/.6)),x=lerp(bx0+.315,sx,mv),y=lerp(bt-.026,sy,mv);
+      fiPerson(x,y,.53,Lf(x,y-.2),{cos:SOCOS.so,pose:SOlieg,mix:{pose:'sitEdge',k:ws,legs:[.3,.95],arm:[.25,.85]},yaw:fiTurn(0,Math.PI/4,ws,.4,.95),t:t+2,seed:3,shadow:false})}
+    if(aL>.02){g.save();g.globalAlpha=aL;
       /* the body under the blanket: chest, hip, knees, feet; the cloth hangs over the edge */
       const br=.004*Math.sin(t*.9);g.beginPath();g.moveTo(bx0+.14,bt-.02);g.bezierCurveTo(bx0+.15,bt-.1-br,bx0+.27,bt-.108-br,bx0+.34,bt-.086);
       g.bezierCurveTo(bx0+.42,bt-.07,bx0+.46,bt-.098,bx0+.52,bt-.1);g.bezierCurveTo(bx0+.58,bt-.1,bx0+.6,bt-.07,bx0+.63,bt-.078);g.bezierCurveTo(bx0+.66,bt-.085,bx0+.675,bt-.05,bx0+.672,bt+.03);
       g.bezierCurveTo(bx0+.56,bt+.05,bx0+.46,bt+.026,bx0+.36,bt+.046);g.bezierCurveTo(bx0+.28,bt+.058,bx0+.2,bt+.03,bx0+.13,bt+.036);g.closePath();
       const bg=g.createLinearGradient(0,bt-.1,0,bt+.05);bg.addColorStop(0,'rgb(168,128,84)');bg.addColorStop(.5,'rgb(118,86,56)');bg.addColorStop(1,'rgb(70,50,34)');g.fillStyle=bg;g.fill();
       g.strokeStyle='rgba(255,214,160,.45)';g.lineWidth=px*1.4;g.beginPath();g.moveTo(bx0+.3,bt-.096);g.bezierCurveTo(bx0+.42,bt-.07,bx0+.46,bt-.098,bx0+.52,bt-.1);g.bezierCurveTo(bx0+.58,bt-.1,bx0+.6,bt-.07,bx0+.63,bt-.078);g.stroke();g.restore()}
-    if(w>.02){g.save();g.globalAlpha=w;g.beginPath();g.moveTo(bx0+.1,bt-.02);g.bezierCurveTo(bx0+.14,bt-.08,bx0+.22,bt-.05,bx0+.27,bt-.075);g.bezierCurveTo(bx0+.33,bt-.09,bx0+.37,bt-.04,bx0+.38,bt+.03);
-      g.bezierCurveTo(bx0+.3,bt+.05,bx0+.2,bt+.028,bx0+.1,bt+.04);g.closePath();const bg=g.createLinearGradient(0,bt-.09,0,bt+.05);bg.addColorStop(0,'rgb(156,118,78)');bg.addColorStop(1,'rgb(72,52,36)');g.fillStyle=bg;g.fill();g.restore()}
-    /* Kriton: on his stool beside the bed, or on his feet, pointing at the door */
-    {const[kx,ky]=SO.kr;fiStool(kx,ky,.143,Lf(kx,ky-.1),{});
-      SOfade(1-kk,kx-.3,ky-.62,kx+.3,ky+.06,()=>fiPerson(kx,ky,.55,Lf(kx,ky-.3),{cos:SOCOS.kr,pose:'stool',view:'side',face:-1,t,seed:14,shadow:false}));
-      SOfade(kk,kx-.3,ky-.62,kx+.45,ky+.1,()=>fiPerson(kx+.07,ky+.03,.55,Lf(kx+.07,ky-.3),{cos:SOCOS.kr,pose:'point',view:'side',face:1,t,seed:14}))}
-    /* Sokrates, awake: on the edge of the bed, turned to his friend */
-    {const[sx,sy]=SO.so;SOfade(w,sx-.3,sy-.5,sx+.3,sy+.22,()=>fiPerson(sx,sy,.53,Lf(sx,sy-.2),{cos:SOCOS.so,pose:'sitEdge',view:'q',face:1,t:t+2,seed:3,shadow:false}))}
+    /* Kriton: he gets up from his stool, turns to the door and points (ku runs 1.7 s; back down in 1.4 s) */
+    {const[kx,ky]=SO.kr,ku=fiRamp(p,'ku',p.up,1.7,1.4),mv=easeIO(clamp((ku-.3)/.55)),x=kx+.07*mv,y=ky+.03*mv,L=Lf(x,ky-.3);fiStool(kx,ky,.143,Lf(kx,ky-.1),{});
+      if(ku>.03)fiShadow(x,y,.55*.3,L,0,.26*smooth(.2,.8,ku));
+      fiPerson(x,y,.55,L,{cos:SOCOS.kr,pose:'stool',mix:{pose:'point',k:ku,step:true,arm:[.6,1]},yaw:fiTurn(Math.PI,0,ku,.28,.8),t,seed:14,shadow:false})}
     kuGrain(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.05});kuVignette(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.45})})}
 
 /* ---------- the scales ---------- */
@@ -5339,6 +5392,8 @@ const MZCOS={king:{top:['112,40,36'],len:.025,ease:.03,fl:.04,sl:'l',sw:1.55,cuf
 /* sitting on the heels on a mat, as one sat in China then; k: the right hand rises to speak */
 const MZsit=k=>(ph,q)=>({l:.06,hd:.08-.08*k,R:[1.5,2.98,.07,1.69],L:[1.5,2.98,.05,1.69],aR:k>.01?[lerp(.5,1.25,k)+.04*Math.sin(q.t*.8)*k,lerp(1.2,1.0,k),.22]:{p:[.17,.21,.06]},aL:{p:[.17,.21,-.06]},idle:1});
 const MZsitS=MZsit(0);
+/* a measured walk in the long robe: short steps, the arms hang in the sleeves */
+const MZwalk=(ph,q)=>{const f=TAU*ph;return fiWalkLegs(ph,{l:.05,hd:.1,aR:[-.12*Math.sin(f),.3,.1],aL:[.12*Math.sin(f),.3,.1]},.55)};
 const MZease=(p,k,on,r)=>{const to=p[on]?1:0;p[k]=p[k]==null?to:p[k]+(to-p[k])*(1-Math.exp(-DT*(r||1.4)));return p[k]};
 /* a small black cap over the knot of hair (the engine's skullcap is too flat for it) */
 function MZcap(o,h){if(!o||!o.head)return;const x=o.head[0],y=o.top+h*.012;g.fillStyle='rgb(24,22,24)';g.beginPath();g.moveTo(x-h*.028,y+h*.012);g.lineTo(x-h*.022,y-h*.03);g.quadraticCurveTo(x,y-h*.05,x+h*.022,y-h*.03);g.lineTo(x+h*.028,y+h*.012);g.closePath();g.fill();
@@ -5416,16 +5471,26 @@ function MZlinzi(S){const LT=S.LT,t=S.t,p=S.p,fy=MZ.fy,h=MZ.h;
       g.beginPath();g.moveTo(d0+.005,fy);g.lineTo(d1-.005,fy);g.lineTo(d1-.3,.98);g.lineTo(d0-.36,.98);g.closePath();g.fill();g.restore()}
     const L0=Object.assign({},LT,{k:LT.k*(1+.3*sun)}),dl=(x,y)=>fiLamp(L0,x,y,dc[0],dc[1],2.6),on=1-leer;
     /* the attendant, standing by the door */
-    {const[x,y]=MZ.att;stFade(on,x-.15,y-.48,x+.15,y+.03,()=>{const o=fiPerson(x,y,h*.96,dl(x,y-.2),{cos:MZCOS.att,pose:'stand',view:'q',face:-1,t,seed:21});MZcap(o,h)})}
-    /* the king on his dais: turned to Mengzi, or away to the scribe at his left */
-    {const[x,y]=MZ.king;stFade(on,x-.2,y-.36,x+.2,y+.03,()=>{const yaw=lerp(Math.PI*.25,Math.PI*.82,easeIO(weg)),o=fiPerson(x,y,h,dl(x,y-.15),{cos:MZCOS.king,pose:MZsit(.75*weg*(.5+.5*Math.sin(t*.7))),yaw,t,seed:7,build:1.12});MZcap(o,h)})}
+    {const[x,y]=MZ.att;const o=fiPerson(x,y,h*.96,dl(x,y-.2),{cos:MZCOS.att,pose:'stand',view:'q',face:-1,t,seed:21});MZcap(o,h)}
+    /* the king on his dais: turned to Mengzi, or away to the scribe at his left, one hand going while he talks of other things (1.3 s) */
+    {const[x,y]=MZ.king,kw=fiRamp(p,'kw2',p.weg,1.3,1.1),o=fiPerson(x,y,h,dl(x,y-.15),{cos:MZCOS.king,pose:MZsitS,mix:{pose:MZsit(.45+.3*Math.sin(t*.7)),k:kw,arm:[.3,1]},
+      yaw:fiTurn(Math.PI*.25,Math.PI*.82,kw,0,.7),t,seed:7,build:1.12});MZcap(o,h)}
     /* the scribe on his mat in front of the dais, writing on bamboo slips */
-    {const[x,y]=MZ.scr2;stFade(on,x-.16,y-.36,x+.16,y+.04,()=>{const o=fiPerson(x,y,h*.97,dl(x,y-.15),{cos:MZCOS.scribe,pose:MZsitS,view:'q',face:1,t:t+3,seed:33});MZcap(o,h);
-      MZslips(x+.075,y-.105,.06,6,-1.1,dl(x,y-.1))})}
-    /* Mengzi, kneeling before the king; in the third step his hand rises */
-    {const[x,y]=MZ.meng;stFade(on,x-.2,y-.38,x+.2,y+.04,()=>{const o=fiPerson(x,y,h,dl(x,y-.15),{cos:MZCOS.meng,pose:MZsit(hand),view:'q',face:-1,t:t+1,seed:5});MZcap(o,h)})}
-    /* after Mengzi has gone: his mat is empty, the scribe's slips lie rolled on the floor */
-    if(leer>.02){g.save();g.globalAlpha=leer;MZslips(MZ.scr2[0]+.03,MZ.scr2[1]-.012,.05,7,Math.PI/2-.08,LT);g.restore()}
+    {const[x,y]=MZ.scr2;const o=fiPerson(x,y,h*.97,dl(x,y-.15),{cos:MZCOS.scribe,pose:MZsitS,view:'q',face:1,t:t+3,seed:33});MZcap(o,h);
+      MZslips(x+.075,y-.105,.06,6,-1.1,dl(x,y-.1))}
+    /* Mengzi, kneeling before the king; in the third step his hand rises (1.1 s). When he leaves (leer): he gets up and turns to the door
+       (mu 1.9 s), walks to it, turns, steps over the threshold and goes off to the right along the terrace behind the wall (mw 3.4 s) */
+    /* he starts only once the place is in view and has stood .8 s (arriving later in the story: he is gone already) */
+      if(p.mu==null&&p.leer)p.lw=9;p.lw=p.leer?(p.lw||0)+(PL.a>.95&&!PL.hop?DT:0):0;
+      {const[x0,y0]=MZ.meng,kh=fiRamp(p,'kh2',p.hand&&(p.kw2||0)<.55,1.1,.9),ku=fiRamp(p,'mu',p.lw>.8,1.9,.05),kw=fiRamp(p,'mw',p.leer&&ku>=1,3.4,.05),cap=o=>MZcap(o,h);
+      if(kw<=0){const o=fiPerson(x0,y0,h,dl(x0,y0-.15),ku>0?{cos:MZCOS.meng,pose:MZsitS,mix:{pose:'stand',k:ku,step:true},yaw:fiTurn(Math.PI*.75,0,ku,.3,.9),t:t+1,seed:5}
+        :{cos:MZCOS.meng,pose:MZsitS,mix:{pose:MZsit(1),k:kh},view:'q',face:-1,t:t+1,seed:5});cap(o)}
+      else if(kw<1){/* the way: along the wall to the door's middle, a short way into the door, then right along the terrace */
+        const dm=(d0+d1)/2,A=dm-x0,Bl=.14,Cl=.42,Tot=A+Bl+Cl,s=kw*Tot*(1-.12*(1-kw)),sB=clamp((s-A)/Bl),sC=clamp((s-A-Bl)/Cl);
+        const x=Math.min(dm,x0+s)+Cl*sC*.95,y=fy-.07*easeIO(sB),sc=1-.14*easeIO(sB),hh=h*sc,
+          yaw=s<A-.06?0:sC<=0?lerp(0,-Math.PI/2,easeIO(clamp((s-A+.06)/(Bl*.9)))):lerp(-Math.PI/2,0,easeIO(clamp(sC/.35)));
+        const ph=s/h*1.15,ins=y<fy-.012;if(ins){g.save();g.beginPath();g.rect(d0,dt,d1-d0,fy-.04-dt);g.clip()}
+        const o=fiPerson(x,y,hh,dl(x,y-.15),{cos:MZCOS.meng,pose:'stand',mix:{pose:MZwalk,k:smooth(0,.07,s)*(1-smooth(Tot-.02,Tot,s))},ph,yaw,t:t+1,seed:5,shadow:!ins});MZcap(o,hh);if(ins)g.restore()}}
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.04});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.32})})}
 
 /* ---------- Pataliputra: the pond in the palace garden ---------- */
@@ -5460,7 +5525,7 @@ function MZfish(x,y,L,ang,ph,c,a,sy){const ca=Math.cos(ang),sa=Math.sin(ang),P=(
   q=P(-.15,-.16);q2=P(.3,-.15);q3=P(.5,0);g.bezierCurveTo(q[0],q[1],q2[0],q2[1],q3[0],q3[1]);g.fill()}
 
 let MZst={};
-function MZteich(S){const LT=S.LT,t=S.t,p=S.p,feed=MZease(p,'kf','futter',.8);
+function MZteich(S){const LT=S.LT,t=S.t,p=S.p,feed=fiRamp(p,'kf2',p.futter,1.1,.9);
   S.cache('garten',.3,V=>MZgarden(V,S.LT));
   S.cache('teich',1,V=>MZpond(V,S.LT));
   S.layer(1,V=>{const s=MZst,[fx,fy]=MZT.food;
@@ -5474,7 +5539,7 @@ function MZteich(S){const LT=S.LT,t=S.t,p=S.p,feed=MZease(p,'kf','futter',.8);
     /* the food on the water: rings where the grains fall */
     if(feed>.02){g.strokeStyle=`rgba(230,236,226,${.35*feed})`;g.lineWidth=V.px;for(let i=0;i<4;i++){const k=((t*.4+i/4)%1),r=.01+k*.06;g.globalAlpha=1-k;g.beginPath();g.ellipse(fx+(i-1.5)*.03,fy,r,r*.3,0,0,TAU);g.stroke()}g.globalAlpha=1}
     /* the minister on the top step, throwing food; a peacock on the bank */
-    {const[x,y]=MZT.min;fiPerson(x,y,.39,LT,{cos:MZCOS.min,pose:'point',mix:{pose:'stand',k:1-feed},view:'qb',face:1,t,seed:12})}
+    {const[x,y]=MZT.min;fiPerson(x,y,.39,LT,{cos:MZCOS.min,pose:'stand',mix:{pose:'point',k:feed,arm:[.3,1]},view:'qb',face:1,t,seed:12})}
     MZpeacock(MZT.pea[0],MZT.pea[1],.17,LT,t);
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.04});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.28})})}
 /* a peacock walking slowly on the bank, its train trailing behind: (x,y) its feet, h its height to the crest */
@@ -5752,7 +5817,7 @@ function IKdam(S){const p=S.p,t=S.t,w=IKez(p,'wk','walk',.35),LT=IKLD;
     g.strokeStyle='rgba(60,46,32,.6)';g.lineWidth=.0015;g.beginPath();g.moveTo(rx+.002,-.06);g.quadraticCurveTo(rx+sw*2+.002,.4,rx+sw+.002,fy-.01);g.stroke();
     /* the old man: down at the foot of the wall, then on his way out into the plain */
     const h=.16,e=easeIO(clamp(w,0,1)),x=lerp(IKD.x0,IKD.x1,e),moving=w>.02&&w<.97,ph=(x-IKD.x0)/(h*.62);
-    fiPerson(x,fy+.01+e*.02,h,LT,{cos:IKCOS.o,pose:moving?'walk':'stand',ph,view:'side',face:1,t:t+3,seed:22});
+    fiPerson(x,fy+.01+e*.02,h,LT,{cos:IKCOS.o,pose:'walk',ph,mix:{pose:'stand',k:1-smooth(.02,.1,w)*(1-smooth(.9,.985,w)),raw:1},view:'side',face:1,t:t+3,seed:22});
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.05});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.4})})}
 
 /* ---------- the exhibit: four generations of a ruling house ---------- */
@@ -6004,7 +6069,7 @@ function HBengr(x,y,w,h,a,fine){g.save();g.globalAlpha*=a;const ink='64,46,32',I
 
 /* ---------- the room: what moves ---------- */
 function HBzimmer(S){const t=S.t,p=S.p,ez=(k,to,r=1.4)=>{p[k]=p[k]==null?to:p[k]+(to-p[k])*(1-Math.exp(-DT*r));return p[k]};
-  const d=ez('dk',p.dusk?1:0,.9),pin=ez('pn',p.pin?1:0,1.6),P={};for(const k of['write','look','sheet','stand'])P[k]=ez('f_'+k,(p.pose||'write')===k?1:0,1.8);
+  const d=ez('dk',p.dusk?1:0,.9),pin=ez('pn',p.pin&&(p.pose!=='stand'||p.hbTo==='stand'&&p.hbK>.9)?1:0,1.6),P={sheet:p.hbTo==null?((p.pose||'write')==='sheet'?1:0):(p.hbTo==='sheet'?p.hbK:0)+(p.hbFr==='sheet'?1-p.hbK:0)};
   const[wx,wy,ww,wh]=HB.win,y1=wy+wh;
   S.cache('aussen',1,VB=>HBout(VB));
   S.layer(1,VB=>{/* dusk outside: the sky darkens, windows across the street light up, smoke from two chimneys */
@@ -6015,24 +6080,37 @@ function HBzimmer(S){const t=S.t,p=S.p,ez=(k,to,r=1.4)=>{p[k]=p[k]==null?to:p[k]
     /* the winter light through the window, fading at dusk */
     kuShaft(wx+ww/2,wy+wh*.55,ww*.8,wx+ww*.75,.95,ww*1.1,HBLT,{a:.11*(1-d),col:'250,236,210',t,dust:10});
     /* the newssheet on the table while he is not holding it */
-    {const a=1-P.sheet;if(a>.02){g.save();g.globalAlpha=a;g.fillStyle='rgb(206,200,186)';g.beginPath();g.moveTo(1.355,HB.desk[2]-.012);g.lineTo(1.44,HB.desk[2]-.012);g.lineTo(1.452,HB.desk[2]+.03);g.lineTo(1.442,HB.desk[2]-.009);g.lineTo(1.36,HB.desk[2]-.009);g.fill();g.restore()}}
+    {const a=1-smooth(.35,.6,P.sheet);if(a>.02){g.save();g.globalAlpha=a;g.fillStyle='rgb(206,200,186)';g.beginPath();g.moveTo(1.355,HB.desk[2]-.012);g.lineTo(1.44,HB.desk[2]-.012);g.lineTo(1.452,HB.desk[2]+.03);g.lineTo(1.442,HB.desk[2]-.009);g.lineTo(1.36,HB.desk[2]-.009);g.fill();g.restore()}}
     /* the title page pinned to the wall beside the shelf */
     {const[x0,y0,w0,h0]=HB.pin;if(pin>.02){g.save();g.globalAlpha=pin;g.fillStyle='rgba(0,0,0,.3)';g.fillRect(x0+.004,y0+.005,w0,h0);HBengr(x0,y0,w0,h0,1,VB.px<.0012);g.fillStyle='rgb(60,56,56)';for(const k of[.12,.88]){g.beginPath();g.arc(x0+w0*k,y0+.006,.0025,0,TAU);g.fill()}g.restore()}}
     /* Hobbes: writing; looking up at the window; reading the newssheet; standing at the wall with the title page */
     const figLT=(x,y)=>{const L=Object.assign({},HBLT);if(d>.02){const c=fiLamp(HBLT,x,y,fl[0],fl[1],1.1);L.dir=lerp(HBLT.dir,c.dir,d);L.key=mixC(HBLT.key,'255,190,120',d);L.k=lerp(HBLT.k,Math.max(.25,c.k),d)}return L};
-    const sx=HB.sx,box=[sx-.32,fy-h*1.05,sx+.2,fy+.04];
-    if(P.write>.015)stFade(P.write,...box,()=>{const o=fiPerson(sx,fy,h,figLT(sx,fy-.3),{cos:HBCOS,pose:'write',view:'side',face:-1,t,seed:21,shadow:false});
+    /* one body moving between the poses: from the old pose to the new with one progress (k). Seated changes 1.2 s; getting up from the
+       chair, turning to the wall and stepping over to it 2.0 s; going back and sitting down 1.8 s */
+    const sx=HB.sx,PO={write:'write',look:HBP.look,sheet:HBP.sheet,stand:HBP.pin},to=p.pose||'write';
+    if(p.hbTo==null){p.hbTo=p.hbFr=to;p.hbK=1}else if(p.hbTo!==to){p.hbFr=p.hbTo;p.hbTo=to;p.hbK=0}
+    const up=p.hbTo==='stand',dn=p.hbFr==='stand'&&!up,dur=up?3:dn?2.6:1.2;p.hbK=Math.min(1,p.hbK+DT/dur);
+    const k=p.hbK,fr=p.hbFr,W=n=>(p.hbTo===n?k:0)+(fr===n?1-k:0),mv=up?easeIO(clamp((k-.46)/.32)):dn?1-easeIO(clamp((k-.1)/.34)):(fr==='stand'?1:0),
+      x=lerp(sx,HB.st,mv),Lx=figLT(x,fy-.3),y0=up?Math.PI:dn?0:Math.PI,y1=up?0:Math.PI,yaw=up?fiTurn(y0,y1,k,.37,.68):dn?fiTurn(y0,y1,k,.14,.44):fr==='stand'?0:Math.PI,
+      ws=smooth(.35,.85,W('stand'));
+    if(ws>.02)fiShadow(x,fy,h*.3,Lx,0,.26*ws);
+    /* back from the wall: he turns and steps to the chair first (to .45), then sits down (the rest, 1.4 s) */
+    /* to the wall (3 s): he gets up in place first (to .47, the arms come down to his sides), then turns, steps over and lifts the
+       page to the wall last. Arms that stay stretched out through a turn read as wings. Back: the arms come down before the turn */
+    const M=k>=1?null:dn?(k<.45?{a:PO.stand,b:'stand',k:k/.45,step:true,arm:[0,.5],arm2:[0,.45]}:{a:'stand',b:PO[p.hbTo],k:(k-.45)/.55})
+      :up?(k<.47?{a:PO[fr],b:'stand',k:k/.47}:{a:'stand',b:PO.stand,k:(k-.47)/.53,step:true,arm:[.5,1],arm2:[.44,.92]}):{a:PO[fr],b:PO[p.hbTo],k};
+    const o=fiPerson(x,fy,h,Lx,{cos:HBCOS,pose:M?M.a:PO[p.hbTo],mix:M?{pose:M.b,k:M.k,step:M.step,arm:M.arm,arm2:M.arm2}:undefined,yaw,t,seed:21,shadow:false});
+    /* the pen in the writing hand, the newssheet held up, the title page in his hands: each comes with its pose */
+    {const a=smooth(.5,.95,W('write'));if(a>.02){g.save();g.globalAlpha=a;
       g.strokeStyle='rgb(226,218,204)';g.lineWidth=px*1.5;g.beginPath();g.moveTo(o.hand[0],o.hand[1]);g.lineTo(o.hand[0]+.022,o.hand[1]-.058);g.stroke();
-      g.fillStyle='rgba(230,222,208,.8)';g.beginPath();g.moveTo(o.hand[0]+.01,o.hand[1]-.03);g.quadraticCurveTo(o.hand[0]+.03,o.hand[1]-.05,o.hand[0]+.023,o.hand[1]-.062);g.quadraticCurveTo(o.hand[0]+.012,o.hand[1]-.045,o.hand[0]+.01,o.hand[1]-.03);g.fill()});
-    if(P.look>.015)stFade(P.look,...box,()=>fiPerson(sx,fy,h,figLT(sx,fy-.3),{cos:HBCOS,pose:HBP.look,view:'side',face:-1,t,seed:21,shadow:false}));
-    if(P.sheet>.015)stFade(P.sheet,...box,()=>{const o=fiPerson(sx,fy,h,figLT(sx,fy-.3),{cos:HBCOS,pose:HBP.sheet,view:'side',face:-1,t,seed:21,shadow:false}),
-      a=o.hand,b=o.hand2,mx=(a[0]+b[0])/2-.006,my=Math.min(a[1],b[1]);
+      g.fillStyle='rgba(230,222,208,.8)';g.beginPath();g.moveTo(o.hand[0]+.01,o.hand[1]-.03);g.quadraticCurveTo(o.hand[0]+.03,o.hand[1]-.05,o.hand[0]+.023,o.hand[1]-.062);g.quadraticCurveTo(o.hand[0]+.012,o.hand[1]-.045,o.hand[0]+.01,o.hand[1]-.03);g.fill();g.restore()}}
+    {const a=smooth(.35,.6,W('sheet'));if(a>.02){const A=o.hand,B=o.hand2,mx=(A[0]+B[0])/2-.006,my=Math.min(A[1],B[1]);g.save();g.globalAlpha=a;
       /* the newssheet, held up, a little turned toward us: two printed columns and a heading */
       g.fillStyle='rgb(214,208,192)';g.beginPath();g.moveTo(mx-.012,my+.012);g.lineTo(mx+.03,my+.02);g.lineTo(mx+.03,my-.1);g.lineTo(mx-.012,my-.11);g.closePath();g.fill();
-      g.fillStyle='rgba(60,54,50,.55)';g.fillRect(mx-.006,my-.098,.03,.008);for(let i=0;i<7;i++){g.fillRect(mx-.006,my-.082+i*.012,.012,.003);g.fillRect(mx+.01,my-.082+i*.012,.013,.003)}});
-    if(P.stand>.015){const x=HB.st;stFade(P.stand,x-.2,fy-h*1.1,x+.25,fy+.04,()=>{const o=fiPerson(x,fy,h,figLT(x,fy-.3),{cos:HBCOS,pose:HBP.pin,view:'side',face:1,t,seed:21});
-      /* while he holds it, the sheet is in his hands; when pinned it hangs on the wall (drawn above) */
-      if(pin<.98){const[x0,y0,w0,h0]=HB.pin;g.save();g.globalAlpha*=1-pin;HBengr(x0-.004,y0+.006,w0,h0,1,false);g.restore()}})}
+      g.fillStyle='rgba(60,54,50,.55)';g.fillRect(mx-.006,my-.098,.03,.008);for(let i=0;i<7;i++){g.fillRect(mx-.006,my-.082+i*.012,.012,.003);g.fillRect(mx+.01,my-.082+i*.012,.013,.003)}g.restore()}}
+        /* he takes it from the desk as he gets up and carries it in his hand, held at its top edge, seen narrow from the side until he lifts it to the wall */
+    {const car=up?smooth(.12,.3,k):0;if(pin<.98&&car>.02){const[,,w0,h0]=HB.pin,ap=smooth(.5,.95,(k-.47)/.53);g.save();g.globalAlpha*=car*(1-pin);
+      g.translate(o.hand[0],o.hand[1]);g.scale(lerp(.4,1,ap),1);HBengr(-.036,-.013,w0,h0,1,false);g.restore()}}
     /* the candle, lit at dusk, and the room sinking into the evening around it */
     if(d>.02){g.fillStyle=`rgba(8,9,18,${.5*d})`;g.fillRect(VB.x0,VB.y0,VB.w,VB.y1-VB.y0);kuFlame(fl[0],fl[1]+.012,.03,HBLT,{t,a:smooth(.15,.6,d),seed:4});
       const br=1+.03*Math.sin(t*2.1)+.02*Math.sin(t*3.3),gl=g.createRadialGradient(fl[0],fl[1],0,fl[0],fl[1],.62*br);gl.addColorStop(0,`rgba(255,180,100,${.34*d})`);gl.addColorStop(.35,`rgba(255,160,80,${.12*d})`);gl.addColorStop(1,'rgba(255,160,80,0)');
@@ -6269,9 +6347,21 @@ function LKzimmer(S){const t=S.t,p=S.p,LT=S.LT,ni=LKe(p,'ni',p.night),dy=LKe(p,'
       for(let i=0;i<3;i++)for(let j=0;j<2;j++){g.beginPath();g.arc(fx-.022+i*.022,fy-.036+j*.018,.0035,0,TAU);g.fill()}g.restore()}
     /* Locke: writing; sitting back; kneeling at the trunk; reading a bundle at the table */
     if(lit>.02){fiStool(sx,sy,.148,L(sx,sy-.1),{});
-      const P=(k,x,y,o,b)=>stFade(k*lit,x-.32,y-.66,x+.32,y+.06,()=>fiPerson(x,y,.56,L(x,y-.3),Object.assign({cos:LKCOS,view:'side',face:-1,t,seed:21,shadow:false},o)));
-      P(k0,sx,sy,{pose:'write'});P(k1,sx,sy,{pose:'stool'});P(k3,sx,sy,{pose:'readSit'});
-      stFade(k2*lit,1.0,.1,1.66,.9,()=>fiPerson(1.33,LK.tr[2]+.01,.56,L(1.33,.5),{cos:LKCOS,pose:'read',view:'side',face:-1,t,seed:21}))}
+      /* one body from the old pose to the new (lkFr → lkTo, progress lkK): on the stool 1.2 s; up from the stool, a quarter turn and a
+         step to the trunk for a bundle 2.0 s; back: a step to the stool (to .4), then sitting down, 2.4 s. In February 1689 he is gone
+         with the night (a jump of years: the whole night picture fades, he with it) */
+      const PO={0:'write',1:'stool',2:'read',3:'readSit'},to=p.pose>=0?p.pose:(p.lkTo!=null?p.lkTo:0);
+      if(p.lkTo==null){p.lkTo=p.lkFr=to;p.lkK=1}else if(p.lkTo!==to){p.lkFr=p.lkTo;p.lkTo=to;p.lkK=0}
+      const up=p.lkTo===2,dn=p.lkFr===2&&!up,k=p.lkK=Math.min(1,p.lkK+DT/(up?2:dn?2.4:1.2)),xr=1.33,yr=LK.tr[2]+.01,
+        mv=up?easeIO(clamp((k-.3)/.5)):dn?1-easeIO(clamp((k-.04)/.34)):(p.lkFr===2?1:0),x=lerp(sx,xr,mv),y=lerp(sy,yr,mv),
+        yaw=Math.PI-Math.PI*.5*(up||dn?Math.sin(Math.PI*clamp(up?(k-.2)/.75:k/.42)):0),
+        M=k>=1?null:dn?(k<.4?{a:PO[2],b:'stand',k:k/.4,step:true}:{a:'stand',b:PO[p.lkTo],k:(k-.4)/.6}):{a:PO[p.lkFr],b:PO[p.lkTo],k,step:up,arm:up?[.6,1]:undefined},
+        ws=up?smooth(.25,.7,k):dn?1-smooth(.45,.8,k):p.lkTo===2?1:0;
+      /* the bundle he took from the trunk stays in his hand while he reads, standing or sitting */
+      const Wp=n=>(p.lkTo===n?k:0)+(p.lkFr===n?1-k:0),hb=Wp(2)+Wp(3);
+      if(ws>.02)fiShadow(x,y,.56*.3,L(x,y-.3),0,.26*ws*lit);
+      const fig=()=>fiPerson(x,y,.56,L(x,y-.3),{cos:LKCOS,pose:M?M.a:PO[p.lkTo],mix:M?{pose:M.b,k:M.k,step:M.step,arm:M.arm}:undefined,yaw,t,seed:21,shadow:false,hold:hb>.5?'bookL':undefined});
+      if(lit<.98)stFade(lit,x-.32,y-.66,x+.32,y+.06,fig);else fig()}
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.05});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.4})})}
 
 /* ---------- the exhibit: the wilderness ----------
@@ -6427,6 +6517,10 @@ const RSCOS={jj:Object.assign({},FI_COS.england1680,{top:['104,80,58'],legs:'74,
 const RSLT=kuLT(9.5,{lat:49,dec:12,sun:[.2,-.7],mid:[1.4,.6]});
 /* eased state of the place: k = name in S.p (the step sets it), v = the eased value */
 function RSez(S,k,rate){const p=S.p,to=+(p[k]||0),q='_'+k;p[q]=p[q]==null?to:p[q]+(to-p[q])*(1-Math.exp(-DT*(rate||1.4)));return p[q]}
+/* a walk along a polyline (scene units): at(s) → [x, y, yaw]; the yaw follows the heading (depth counts threefold), round the corners smoothly */
+function RSpath(P){const L=[0];for(let i=1;i<P.length;i++)L.push(L[i-1]+Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));const n=L[L.length-1];
+  const pt=s=>{s=clamp(s,0,n);let i=1;while(i<P.length-1&&L[i]<s)i++;const k=(s-L[i-1])/((L[i]-L[i-1])||1);return[lerp(P[i-1][0],P[i][0],k),lerp(P[i-1][1],P[i][1],k)]};
+  return{n,at:s=>{const[x,y]=pt(s),a=pt(s-.05),b=pt(s+.05);let yw=Math.atan2((b[1]-a[1])*1.5,b[0]-a[0]);if(yw<-Math.PI/2-.01)yw+=TAU;return[x,y,yw]}}}
 
 /* ---------- Mont-Louis: what stands still ---------- */
 function RSsky(V,LT){kuSky(V.x0,-.7,V.w,RSM.hz+.72,LT,{});g.fillStyle=kuL('150,156,128',LT,.8,.75);g.fillRect(V.x0,RSM.hz-.004,V.w,.5)}
@@ -6498,32 +6592,58 @@ function RSbird(x,y,s,t,sd,LT){const R=rng(sd),ph=t*.9+R()*9,pk=Math.max(0,Math.
   g.save();g.translate(x+Math.sin(ph*.11)*s*2,y-Math.abs(hop));g.scale(f,1);g.fillStyle=kuL('120,96,72',LT,.6);
   g.beginPath();g.ellipse(0,-s*.45,s*.55,s*.36,-.15,0,TAU);g.fill();g.beginPath();g.moveTo(-s*.45,-s*.5);g.lineTo(-s*.95,-s*.62);g.lineTo(-s*.9,-s*.4);g.fill();
   g.beginPath();g.arc(s*.45,-s*(.72-pk*.4),s*.24,0,TAU);g.fill();g.fillStyle='rgb(40,32,26)';g.fillRect(s*.62,-s*(.74-pk*.4),s*.18,s*.06);g.restore()}
+function RSro(S,x0,yb,ox0){const p=S.p,[tx,ty]=RSM.tab,bx=tx-.19,h=.26,sp=.28;
+  const W1=RSpath([[ox0+.12,yb-.01],[x0-.04,yb],[x0-.2,ty+.05],[bx-.09,ty+.05],[bx,ty]]),T1=1.5+W1.n/sp+1.5;
+  const ra=fiRamp(p,'ra',p.out,T1,.01),rp=fiRamp(p,'rp',p.par&&ra>=1,2,1.8);
+  const pr=[1.16,RSM.ter+.01],W2=RSpath([pr,[pr[0]-.1,RSM.ter+.03],[RSM.door[1]+.02,RSM.house[3]],[(RSM.door[0]+RSM.door[1])/2,RSM.house[3]-.004]]),T2=W2.n/sp+1.2;
+  const rn2=p.rn=fiRamp(p,'rn',p.night&&rp>=1,T2,.01);p.rsSit=0;
+  if(rn2>0){/* night: turn from the valley, walk to the door, turn to it and go in (the dark of the doorway takes him, .5 s) */
+    const tt=rn2*T2,s=clamp((tt-.4)/(W2.n/sp))*W2.n,[x,y,yw]=W2.at(s),ar=smooth(0,.05,s)*(1-smooth(W2.n-.05,W2.n,s)),fin=clamp((tt-.4-W2.n/sp)/.8);
+    const yaw=tt<.4?lerp(-Math.PI/4,yw,easeIO(tt/.4)):fin>0?lerp(yw,-Math.PI/2,easeIO(clamp(fin/.6))):yw;
+    return{x,y,yaw,a:1-smooth(.55,1,fin),sh:1,o:{pose:'stand',mix:ar>0?{pose:'walk',k:ar,raw:1}:undefined,ph:s/h*.7}}}
+  if(rp>0){const m=easeIO(clamp((rp-.25)/.6));
+    return{x:lerp(bx,pr[0],m),y:lerp(ty,pr[1],m),yaw:fiTurn(0,-Math.PI/4,rp,.3,.85),sh:smooth(.2,.7,rp),a:1,o:{pose:'write',mix:{pose:'stand',k:rp,step:true},t:S.t+1}}}
+  const tt=ra*T1,tw=W1.n/sp;
+  if(tt<1.5){const k=tt/1.5;return{x:ox0+.12,y:yb-.01,yaw:fiTurn(0,Math.PI,k,.35,.95),sh:0,a:1,o:{pose:'write',mix:k>0?{pose:'stand',k,step:true}:undefined}}}
+  if(tt<1.5+tw){const s=(tt-1.5)*sp,[x,y,yw]=W1.at(s),ar=smooth(0,.05,s)*(1-smooth(W1.n-.04,W1.n,s));
+    return{x,y,yaw:yw,sh:x<x0?1:0,a:1,o:{pose:'stand',mix:ar>0?{pose:'walk',k:ar,raw:1}:undefined,ph:s/h*.7}}}
+  const k=clamp((tt-1.5-tw)/1.5),[,,yw]=W1.at(W1.n);p.rsSit=smooth(.8,1,k);
+  return{x:bx,y:ty,yaw:lerp(yw,0,easeIO(clamp(k/.45))),sh:1-smooth(.3,.8,k),a:1,o:{pose:'stand',mix:k>0?{pose:'write',k}:undefined,t:S.t+1}}}
 function RSmont(S){const LT=S.LT,t=S.t,eve=RSez(S,'eve',1.1),ngt=RSez(S,'night',1),at=RSez(S,'out',1.6),pa=RSez(S,'par',1.6);
   S.cache('sky',.03,V=>RSsky(V,LT));S.cache('far',.2,V=>RSfar(V,LT));S.cache('slope',.45,V=>RSslope(V,LT));S.cache('ter',1,V=>RSterrace(V,LT));
   S.layer(1,V=>{const[x0,x1,yb]=RSM.don,[wh]=RSM.dz,yt=yb-wh,ox0=x0+.1,ox1=x1-.1,oy0=yt+.13,px=V.px;
     /* the room inside the pavilion: the far wall in shade, the fireplace, his table; Rousseau writing (while he is in there) */
     g.fillStyle='rgb(58,50,42)';g.fillRect(ox0,oy0,ox1-ox0,yb-oy0);g.fillStyle='rgb(44,38,32)';g.fillRect(ox0,yb-.07,ox1-ox0,.07);
     g.fillStyle='rgb(84,74,62)';g.fillRect(ox1-.1,yb-.2,.08,.2);g.fillStyle='rgb(26,22,20)';g.fillRect(ox1-.088,yb-.15,.056,.15);
-    stFade(1-at,ox0,oy0-.1,ox1,yb+.02,()=>{fiPerson(ox0+.12,yb-.01,.26,LT,{cos:RSCOS.jj,pose:'write',view:'side',face:1,t,seed:6,shadow:false});
-      fiDesk(ox0+.12+.26*.42,yb-.01,.26*.43,LT,{d:.26*.32,face:1,paper:1})});
+    fiDesk(ox0+.12+.26*.42,yb-.01,.26*.43,LT,{d:.26*.32,face:1,paper:1});
+    /* Rousseau is one person all day. Morning (out): he gets up from his desk in the pavilion (1.5 s), walks out round its side and over the
+       gravel to the stone table (.28 units a second), and sits down on the bench to write (1.5 s). Evening (par): he gets up, turns and steps to
+       the parapet (2.0 s). Night: he walks to the house and goes in at the door (rn). The way back to the morning is a cut. */
+    const RO=RSro(S,x0,yb,ox0);
+    if(RO){g.save();g.beginPath();g.rect(ox0,oy0,ox1-ox0,yb-oy0+.002);g.rect(V.x0-1,V.y0-1,x0-V.x0+1,V.y1-V.y0+2);g.clip();
+      if(RO.sh>.02)fiShadow(RO.x,RO.y,.26*.3,LT,0,.26*RO.sh);
+      const fig=()=>fiPerson(RO.x,RO.y,.26,LT,Object.assign({cos:RSCOS.jj,yaw:RO.yaw,t,seed:6,shadow:false},RO.o));
+      if(RO.a<.99)stFade(RO.a,RO.x-.12,RO.y-.3,RO.x+.12,RO.y+.02,fig);else fig();g.restore()}
     /* the glazed partition over it: small panes, the bars, a little sky in the glass */
     g.fillStyle='rgba(190,206,220,.14)';g.fillRect(ox0,oy0,ox1-ox0,yb-oy0);g.fillStyle='rgba(230,236,240,.1)';g.beginPath();g.moveTo(ox0,oy0);g.lineTo(ox0+.08,oy0);g.lineTo(ox0+.02,yb);g.lineTo(ox0,yb);g.fill();
     g.fillStyle=kuL('214,206,186',LT,.6);const nb=4,mb=5;for(let i=0;i<=nb;i++)g.fillRect(ox0+(ox1-ox0)*i/nb-.004,oy0,.008,yb-oy0);for(let j=0;j<=mb;j++)g.fillRect(ox0,oy0+(yb-oy0)*j/mb-.003,ox1-ox0,.006);
     /* at the stone table: on the bench, writing; the birds he tamed on the gravel */
-    {const[tx,ty]=RSM.tab;stFade(at*(1-pa),tx-.32,ty-.32,tx+.05,ty+.03,()=>{fiPerson(tx-.19,ty,.26,LT,{cos:RSCOS.jj,pose:'write',view:'side',face:1,t:t+1,seed:6})});
-      g.fillStyle='rgb(236,230,214)';g.save();g.globalAlpha=at*(1-pa);g.fillRect(tx-.07,ty-.121,.05,.004);g.restore();
+    {const[tx,ty]=RSM.tab;
+      g.fillStyle='rgb(236,230,214)';g.save();g.globalAlpha=S.p.rsSit||0;g.fillRect(tx-.07,ty-.121,.05,.004);g.restore();
       const ba=smooth(.3,1,at)*(1-pa)*(1-ngt);if(ba>.02){g.save();g.globalAlpha=ba;RSbird(tx+.2,ty+.04,.012,t,1,LT);RSbird(tx+.3,ty+.06,.011,t+3,2,LT);RSbird(tx-.36,ty+.05,.012,t+6,3,LT);g.restore()}}
     /* at the parapet in the evening, looking out over the valley */
-    stFade(pa*(1-ngt),1.02,.38,1.3,.76,()=>fiPerson(1.16,RSM.ter+.01,.26,LT,{cos:RSCOS.jj,pose:'stand',view:'qb',face:1,t,seed:6}));
     /* the light of the hour: the morning as painted, the evening warm and low, the night blue */
     if(eve>.01){const gr=g.createLinearGradient(0,V.y0,0,V.y1);gr.addColorStop(0,`rgba(60,40,70,${.25*eve})`);gr.addColorStop(.45,`rgba(255,150,80,${.2*eve})`);gr.addColorStop(1,`rgba(70,40,30,${.3*eve})`);g.fillStyle=gr;g.fillRect(V.x0,V.y0,V.w,V.y1-V.y0)}
     if(ngt>.01){g.fillStyle=`rgba(8,12,30,${.8*ngt})`;g.fillRect(V.x0,V.y0,V.w,V.y1-V.y0);
       /* night of 8 to 9 June: a window of the house lights up; a man with a lantern at the door */
-      const w=smooth(.4,1,ngt),wl=RSez(S,'wake',.9);g.save();g.globalCompositeOperation='lighter';
+      /* the servant comes along the terrace with his lantern once Rousseau has gone in (2.8 s), stops at the door; then the window lights up */
+      const p=S.p,sv=fiRamp(p,'sv',p.wake&&(p.rn||0)>=1,2.8,.01),w=smooth(.4,1,ngt),wl=fiRamp(p,'wl2',p.wake&&sv>=1,1.2,.5);g.save();g.globalCompositeOperation='lighter';
       const hx=RSM.house[0]+.1,hy=RSM.house[2]+.1;g.fillStyle=`rgba(255,180,100,${.55*wl*w})`;g.fillRect(hx,hy,.11,.15);kuEll(hx+.055,hy+.075,.16,.12,'255,170,90',.22*wl*w);g.restore();g.fillStyle=`rgba(40,30,24,${wl*w})`;g.fillRect(hx+.052,hy,.006,.15);g.fillRect(hx,hy+.07,.11,.005);g.save();g.restore();
-      const[dx0,dx1]=RSM.door,yd=RSM.house[3];stFade(w,dx1-.02,yd-.32,dx1+.22,yd+.02,()=>{const L2=fiLamp(Object.assign({},LT,{k:.6,key:'255,190,120'}),dx1+.1,yd-.15,dx1+.04,yd-.13,.4);
-        const P=fiPerson(dx1+.1,yd,.26,L2,{cos:RSCOS.rc,pose:'stand',view:'q',face:-1,t,seed:9});const f=kuLamp(dx1+.045,yd-.1,.035,LT,{kind:'lantern',t})||[dx1+.045,yd-.12];
-        kuPool(dx1+.05,yd+.01,.14,LT,{t,a:.5});kuWallLight(f[0],f[1],.16,LT,{t,a:.6})})}
+      const[dx0,dx1]=RSM.door,yd=RSM.house[3];if(p.wake&&w>.02&&(sv>0||(p.rn||0)>=1)){const W=RSpath([[1.45,yd+.02],[dx1+.14,yd+.004],[dx1+.1,yd]]),s=sv*W.n,[sx,sy,syw]=W.at(s),
+          ar=1-smooth(W.n-.06,W.n,s),L2=fiLamp(Object.assign({},LT,{k:.6,key:'255,190,120'}),sx,yd-.15,dx1+.04,yd-.13,.4);
+        const P=fiPerson(sx,sy,.26,L2,{cos:RSCOS.rc,pose:'stand',mix:ar>0?{pose:'walk',k:ar*smooth(0,.05,s),raw:1}:undefined,ph:s/.26*.7,yaw:lerp(Math.PI*.75,syw,ar),t,seed:9});
+        const hx=P.hand2[0],hy=P.hand2[1],f=kuLamp(hx,hy+.034,.035,LT,{kind:'lantern',t})||[hx,hy];
+        kuPool(hx,sy+.01,.14,LT,{t,a:.5});kuWallLight(f[0],f[1],.16,LT,{t,a:.6*smooth(.7,1,sv)})}}
     kuGrain(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.035});kuVignette(V.x0,V.y0,V.w,V.y1-V.y0,LT,{a:.3})})}
 
 /* ---------- Paris, September 1791: a room with a window onto the roofs ---------- */
@@ -6716,6 +6836,18 @@ const SMCOS={sm:Object.assign({},FI_COS.england1680,{top:['170,154,124'],legs:'1
 /* eased state of the places: k = name in S.p (the step sets it) */
 function SMez(S,k,rate){const p=S.p,to=+(p[k]||0),q='_'+k;p[q]=p[q]==null?to:p[q]+(to-p[q])*(1-Math.exp(-DT*(rate||1.4)));return p[q]}
 
+/* the seconds since a story flag last changed (p[k+'D'] = where it points now); arriving at a step directly counts as long settled */
+function SMclock(p,k,on){const to=on?1:0;if(p[k+'D']==null){p[k+'D']=to;p[k+'E']=99}if(p[k+'D']!==to){p[k+'D']=to;p[k+'E']=0}p[k+'E']+=DT;return p[k+'E']}
+/* one person's way across the room as one body: from pose a (yaw ya) at x0 he turns toward x1 (pre seconds), steps off, walks at v units/s
+   (at the kit's stride, .62 body heights a cycle, so the feet do not slide), slows down and settles into pose b (yaw yb). s = seconds since the start; returns fiPerson's x, pose, ph, mix,
+   yaw and the length T of the whole way */
+function SMtrip(s,o){const h=o.h,D=Math.abs(o.x1-o.x0),sg=Math.sign(o.x1-o.x0)||1,v=o.v||.4,ta=.55,pre=o.pre==null?.5:o.pre,Tw=D/v+ta,T=pre+Tw+.6,yw=sg>0?0:Math.PI;
+  const w=clamp(s-pre,0,Tw),d=w<ta?v*w*w/(2*ta):w>Tw-ta?D-v*(Tw-w)*(Tw-w)/(2*ta):v*ta/2+v*(w-ta);
+  const ph=(o.ph0||0)+d/(h*.62),x=o.x0+sg*d,kin=clamp(s/(pre+ta*.9)),kout=clamp((s-(pre+Tw-ta*1.2))/(ta*1.2+.5));
+  let pose='walk',mix=null;if(kout>0)mix={pose:o.b,k:kout};else if(kin<1){pose=o.a;mix={pose:'walk',k:kin,step:true}}
+  const yaw=kout>0?fiTurn(yw,o.yb,kout,.1,.9):fiTurn(o.ya,yw,kin,0,.8);
+  return{x,ph,pose,mix,yaw,T}}
+
 /* ---------- the room in Kirkcaldy: what stands still ---------- */
 function SMroom(V,LT){const fy=SMR.fy,[f0,f1,ft]=SMR.fire,[wx,wy,ww,wh]=SMR.win,[s0,s1]=SMR.shelf,px=V.px;
   g.fillStyle='rgb(18,18,20)';g.fillRect(V.x0,V.y0,V.w,V.y1-V.y0);
@@ -6779,13 +6911,26 @@ function SMstube(S){const LT=S.LT,t=S.t,e=SMez(S,'eve',1),lat=SMez(S,'later',2.4
     kuFire((f0+f1)/2,fy-.035,.055,LT,{t,seed:4,reach:.12,a:.85});
     /* the candle on the mantel, lit in the evening */
     if(e>.02){g.save();g.globalAlpha=e;const f=kuLamp(f0+.066,ft-.1,.03,LT,{kind:'candle',t})||[f0+.066,ft-.13];kuWallLight(f[0],f[1],.4,LT,{t,a:.55});g.restore()}
+    /* later (one body each that moves): the writer gets up from his stool (1.7 s), turns to the right and walks out of the room; when he has
+       stood up and turned, Smith leaves the chimney-piece and walks to the window, where he stops and looks out. The way back: Smith turns
+       from the window and walks back to the fire, the writer comes in from the right and sits down at his table again. */
+    const PI=Math.PI,fw=SMclock(S.p,'lt',S.p.later),bk=!S.p.later;
     /* the writer at his table, facing Smith; later the table is empty, the manuscript tied up on it */
-    {const[x,y]=SMR.wr,h=.55;const D=fiDesk(x-h*.42,y,h*.43,LT,{d:h*.32,face:-1,paper:1}),tp=D&&D.top||[x-h*.42,y-h*.43];
-      if(lat>.02){g.save();g.globalAlpha=lat;g.fillStyle='rgb(232,226,208)';g.fillRect(tp[0]-.05,tp[1]-.022,.08,.02);g.strokeStyle='rgb(150,120,80)';g.lineWidth=V.px*1.4;g.beginPath();g.moveTo(tp[0]-.01,tp[1]-.024);g.lineTo(tp[0]-.01,tp[1]-.002);g.stroke();g.restore()}
-      stFade(1-lat,x-.25,y-.6,x+.14,y+.03,()=>{fiStool(x+.012,y,h*.265,LT,{});fiPerson(x,y,h,LT,{cos:SMCOS.wr,pose:'write',view:'side',face:-1,t,seed:21})})}
+    {const[x,y]=SMR.wr,h=.55,xo=3.15;const D=fiDesk(x-h*.42,y,h*.43,LT,{d:h*.32,face:-1,paper:1}),tp=D&&D.top||[x-h*.42,y-h*.43];
+      fiStool(x+.012,y,h*.265,LT,{});
+      let o,dy=.02,mk=1;
+      if(!bk){if(fw<1.7){const k=fw/1.7;o={x,pose:'write',mix:{pose:'stand',k,step:true},yaw:PI};dy=.02*smooth(.2,.8,k);mk=smooth(.3,.75,k)}
+        else{o=SMtrip(fw-1.7,{x0:x,x1:xo,h,a:'stand',ya:PI,b:'walk',yb:0,pre:.55});if(fw-1.7>o.T)o=null}}
+      else{const tb=fw-1.3,r=SMtrip(Math.max(0,tb),{x0:xo,x1:x,h,a:'walk',ya:PI,b:'stand',yb:PI,pre:0});
+        if(tb<0)o=null;else if(tb<r.T)o=r;else{const k=clamp((tb-r.T)/1.6);o={x,pose:'stand',mix:{pose:'write',k},yaw:PI};dy=.02*(1-smooth(.2,.8,k));mk=1-smooth(.4,.85,k)}}
+      /* the manuscript tied up: it lies there once he has stood up (and is gone again when he sits) */
+      if(mk>.02){g.save();g.globalAlpha=Math.min(1,mk);g.fillStyle='rgb(232,226,208)';g.fillRect(tp[0]-.05,tp[1]-.022,.08,.02);g.strokeStyle='rgb(150,120,80)';g.lineWidth=V.px*1.4;g.beginPath();g.moveTo(tp[0]-.01,tp[1]-.024);g.lineTo(tp[0]-.01,tp[1]-.002);g.stroke();g.restore()}
+      if(o)fiPerson(o.x,y+dy,h,LT,{cos:SMCOS.wr,pose:o.pose,ph:o.ph,mix:o.mix,yaw:o.yaw,t,seed:21})}
     /* Smith: at the chimney-piece, dictating; later at the window */
-    {const[x,y]=SMR.sm;stFade(1-lat,x-.3,y-.62,x+.32,y+.03,()=>fiPerson(x,y,.57,LT,{cos:SMCOS.sm,pose:'talk',view:'side',face:1,t,seed:7}));
-      stFade(lat,wx-.2,y-.62,wx+.26,y+.03,()=>fiPerson(wx+.02,y+.01,.57,LT,{cos:SMCOS.sm,pose:'stand',view:'qb',face:1,t,seed:7}))}
+    {const[x,y]=SMR.sm,x1=wx+.02;let o;
+      if(!bk)o=SMtrip(Math.max(0,fw-2.1),{x0:x,x1,h:.57,a:'talk',ya:0,b:'stand',yb:-PI/4,pre:.3});
+      else o=SMtrip(fw,{x0:x1,x1:x,h:.57,a:'stand',ya:-PI/4,b:'talk',yb:0,pre:.6});
+      const yy=y+.01*clamp((o.x-x)/(x1-x));fiPerson(o.x,yy,.57,LT,{cos:SMCOS.sm,pose:o.pose,ph:o.ph,mix:o.mix,yaw:o.yaw,t,seed:7})}
     /* the evening: the room sinks into blue, the candle and the fire stay */
     if(e>.01){g.fillStyle=`rgba(10,12,30,${.5*e})`;g.fillRect(V.x0,V.y0,V.w,V.y1-V.y0);
       g.save();g.globalCompositeOperation='lighter';kuEll(f0+.066,ft-.13,.42,.36,'255,170,90',.16*e);kuEll((f0+f1)/2,fy-.05,.3,.18,'255,140,70',.12*e);g.restore()}
@@ -7102,12 +7247,18 @@ function MXhof(S){const LT=S.LT,t=S.t,p=S.p,[p0,p1,pt]=MX.ps,bk=MX.bk,fy=MX.fy,
     {const D=(MX.doors||[]).filter(x=>x>p1),L=[[0,.15],[1,.43],[2,.15]];L.forEach(([i,y],j)=>{const d=D[i];if(d==null)return;const x=d+.14,k=.55+.1*j;g.fillStyle=`rgba(255,180,100,${.5*k})`;g.fillRect(x+.004,y+.006,.072,.128)})}
     /* the people from the mill: through the passage, each to a door, and in */
     if(p.wk){const T=p.wk===2?99:NOW-(p.wkT||0),D=(MX.doors||[]).filter(x=>x>p1),W=[[.3,0,'wf',31],[1.2,2,'wm',32],[2.1,1,'wf',33]];
-      for(const[d0,di,cs,sd]of W){const tx=D[di]!=null?D[di]:1,u=T-d0,x0=(p0+p1)/2,dist=Math.abs(tx-x0),v=.15,d=clamp(u*v,0,dist),k=1-smooth(dist/v+.6,dist/v+1.6,u),y=bk+.012;
-        if(u<0||k<.02)continue;const x=x0+Math.sign(tx-x0)*d,h=.19,mv=d<dist-.002,a=smooth(0,.6,u)*k;
-        stFade(a,x-.12,y-h*1.1,x+.12,y+.03,()=>fiPerson(x,y,h,LT,{cos:MXCOS[cs],pose:mv?'walk':'stand',ph:d/(h*.62),view:'side',face:tx>x0?1:-1,t,seed:sd}))}}
+      /* each one body: out of the dark passage, walking (slowing down at the end), stops at the door, turns to it and steps in */
+      for(const[d0,di,cs,sd]of W){const tx=D[di]!=null?D[di]:1,u=T-d0,x0=(p0+p1)/2,dist=Math.abs(tx-x0),v=.15,ta=.6,Tw=dist/v+ta,sg=Math.sign(tx-x0)||1,
+          w=clamp(u,0,Tw),d=w<ta?v*w*w/(2*ta):w>Tw-ta?dist-v*(Tw-w)*(Tw-w)/(2*ta):v*ta/2+v*(w-ta),k=1-smooth(Tw+.9,Tw+1.6,u);
+        if(u<0||k<.02)continue;const h=.19,x=x0+sg*d,yw=sg>0?0:Math.PI,kout=clamp((u-(Tw-ta*1.2))/(ta*1.2+.3)),kt=clamp((u-(Tw-.1))/.9),
+          y=bk+.012-.014*smooth(Tw+.7,Tw+1.6,u),a=smooth(0,.6,u)*k,o={cos:MXCOS[cs],ph:d/(h*.62),t,seed:sd};
+        if(kt>0)Object.assign(o,{pose:'stand',mix:{pose:'stand',k:kt,step:true},yaw:fiTurn(yw,sg>0?-Math.PI/2:Math.PI*1.5,kt,.05,.8)});
+        else Object.assign(o,{pose:'walk',mix:kout>0?{pose:'stand',k:kout}:null,yaw:yw});
+        stFade(a,x-.12,y-h*1.1,x+.12,y+.03,()=>fiPerson(x,y,h,LT,o))}}
     /* Engels and Mary Burns: she points at the houses, he listens */
-    if(eg>.02){const y=.87,h=.21;stFade(eg,1.05,y-h*1.1,1.45,y+.03,()=>{fiPerson(1.33,y,h,LT,{cos:MXCOS.mary,pose:'point',view:'q',face:-1,t,seed:41});
-      fiPerson(1.16,y+.008,h*1.02,LT,{cos:MXCOS.eng,pose:'stand',view:'q',face:p.gas?-1:1,t,seed:42})})}
+    /* when the lamp is lit, Engels turns round to the street where she points (1.2 s, one body that turns, his feet step round) */
+    if(eg>.02){const y=.87,h=.21,kt=fiRamp(p,'k_eg',p.gas,1.2,1.1);stFade(eg,1.05,y-h*1.1,1.45,y+.03,()=>{fiPerson(1.33,y,h,LT,{cos:MXCOS.mary,pose:'point',view:'q',face:-1,t,seed:41});
+      fiPerson(1.16,y+.008,h*1.02,LT,{cos:MXCOS.eng,pose:'stand',mix:kt>0&&kt<1?{pose:'stand',k:kt,step:true}:null,yaw:fiTurn(Math.PI/4,Math.PI*.75,kt,.05,.85),t,seed:42})})}
     /* later in the evening the court sinks into the dark */
     if(lt2>.01){g.fillStyle=`rgba(10,10,20,${.3*lt2})`;g.fillRect(VB.x0,VB.y0,VB.w,VB.y1-VB.y0)}
     kuGrain(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.05});kuVignette(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.38})})}
@@ -7158,20 +7309,26 @@ function MXsaalBau(VB){const LT=MXSLT,fy=MX.sfy,px=VB.px,hz=.59,bend=(x,y)=>y+(y
   {const gr=g.createRadialGradient(.9,.3,.3,.9,.3,2.4);gr.addColorStop(0,'rgba(8,6,8,0)');gr.addColorStop(.5,'rgba(8,6,8,.25)');gr.addColorStop(1,'rgba(8,6,8,.75)');g.fillStyle=gr;g.fillRect(-1.2,-.7,4.8,3)}}
 
 /* ---------- London: what moves ---------- */
-function MXsaal(S){const t=S.t,p=S.p,P={};for(const k of['write','look','sheet'])P[k]=MXez(p,'f_'+k,(p.pose||'write')===k?1:0,1.8);
+function MXsaal(S){const t=S.t,p=S.p;
   const lt2=MXez(p,'e_ab',p.abend?1:0,.5);
   S.cache('saal',1,VB=>MXsaalBau(VB));
   S.layer(1,VB=>{const fy=MX.sfy,h=.28,sx=MX.sx,LT=MXSLT,box=[sx-.32,fy-h*1.05,sx+.2,fy+.04];
     /* daylight from the windows of the dome, in slanting shafts with dust; later in the day they lie flatter and weaker */
     for(const[x0,x1]of[[-.2,.7],[.45,1.35],[1.1,2.0]])kuShaft(x0,-.2,.16,x1+.25*lt2,.9,.3,LT,{a:.1*(1-.6*lt2),col:'250,240,214',t,dust:8,seed:(x0*10|0)+3});
-    if(P.write>.015)stFade(P.write,...box,()=>{const o=fiPerson(sx,fy,h,LT,{cos:MXCOS.marx,pose:'write',view:'side',face:-1,t,seed:71,shadow:false});
-      g.strokeStyle='rgb(40,36,34)';g.lineWidth=VB.px*1.3;g.beginPath();g.moveTo(o.hand[0],o.hand[1]);g.lineTo(o.hand[0]+.012,o.hand[1]-.03);g.stroke()});
-    if(P.look>.015)stFade(P.look,...box,()=>fiPerson(sx,fy,h,LT,{cos:MXCOS.marx,pose:MXP.look,view:'side',face:-1,t,seed:71,shadow:false}));
-    if(P.sheet>.015)stFade(P.sheet,...box,()=>{const o=fiPerson(sx,fy,h,LT,{cos:MXCOS.marx,pose:MXP.sheet,view:'side',face:-1,t,seed:71,shadow:false}),a=o.hand,b=o.hand2,mx=(a[0]+b[0])/2-.004,my=Math.min(a[1],b[1]);
-      /* a Blue Book held open: blue covers, two pages of print */
-      g.fillStyle='rgb(74,92,124)';g.beginPath();g.moveTo(mx-.008,my+.008);g.lineTo(mx+.02,my+.014);g.lineTo(mx+.02,my-.064);g.lineTo(mx-.008,my-.07);g.closePath();g.fill();
-      g.fillStyle='rgb(226,220,202)';g.beginPath();g.moveTo(mx-.004,my+.004);g.lineTo(mx+.017,my+.009);g.lineTo(mx+.017,my-.06);g.lineTo(mx-.004,my-.065);g.closePath();g.fill();
-      g.fillStyle='rgba(60,56,54,.5)';for(let i=0;i<8;i++)g.fillRect(mx,my-.055+i*.007,.013,.002)});
+    /* Marx: one body that moves from his last pose to the new one (writing, looking up from the desk, a report held up to read), 1.25 s.
+       The pen stays in his writing hand; the Blue Book is in his hands only while he holds it up (taken up from the desk and laid down again as the hands pass it). */
+    {const PZ={write:'write',look:MXP.look,sheet:MXP.sheet},cur=p.pose||'write';
+      if(p.mxTo==null){p.mxTo=p.mxFrom=cur;p.mxK=1}
+      if(p.mxTo!==cur){p.mxFrom=p.mxK<.5?p.mxFrom:p.mxTo;p.mxTo=cur;p.mxK=0}
+      p.mxK=Math.min(1,p.mxK+DT/1.25);const k=p.mxK,fr=p.mxFrom,to=p.mxTo,mv=k<1&&fr!==to;
+      const wt=nm=>fr===nm&&to===nm?1:fr===nm?1-smooth(.4,.75,k):to===nm?smooth(.15,.45,k):0,aw=mv?wt('write'):to==='write'?1:0,ab=mv?wt('sheet'):to==='sheet'?1:0;
+      const o=fiPerson(sx,fy,h,LT,{cos:MXCOS.marx,pose:PZ[mv?fr:to],mix:mv?{pose:PZ[to],k}:null,view:'side',face:-1,t,seed:71,shadow:false});
+      if(aw>.02){g.save();g.globalAlpha*=aw;g.strokeStyle='rgb(40,36,34)';g.lineWidth=VB.px*1.3;g.beginPath();g.moveTo(o.hand[0],o.hand[1]);g.lineTo(o.hand[0]+.012,o.hand[1]-.03);g.stroke();g.restore()}
+      if(ab>.02){const a=o.hand,b=o.hand2,mx=(a[0]+b[0])/2-.004,my=Math.min(a[1],b[1]);g.save();g.globalAlpha*=ab;
+        /* a Blue Book held open: blue covers, two pages of print */
+        g.fillStyle='rgb(74,92,124)';g.beginPath();g.moveTo(mx-.008,my+.008);g.lineTo(mx+.02,my+.014);g.lineTo(mx+.02,my-.064);g.lineTo(mx-.008,my-.07);g.closePath();g.fill();
+        g.fillStyle='rgb(226,220,202)';g.beginPath();g.moveTo(mx-.004,my+.004);g.lineTo(mx+.017,my+.009);g.lineTo(mx+.017,my-.06);g.lineTo(mx-.004,my-.065);g.closePath();g.fill();
+        g.fillStyle='rgba(60,56,54,.5)';for(let i=0;i<8;i++)g.fillRect(mx,my-.055+i*.007,.013,.002);g.restore()}}
     if(lt2>.01){g.fillStyle=`rgba(14,12,20,${.32*lt2})`;g.fillRect(VB.x0,VB.y0,VB.w,VB.y1-VB.y0)}
     kuGrain(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.05});kuVignette(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.36})})}
 
@@ -7408,6 +7565,16 @@ function KMposter(x,y,w,h,a,st){g.save();g.globalAlpha*=a;
   if(st===2){/* torn: strips pulled off, the old wall showing */g.fillStyle='rgb(150,140,124)';const R=rng(5);for(let i=0;i<6;i++){const yy=y+h*(R()*.9),hh=h*(.05+R()*.15);g.beginPath();g.moveTo(x+w*R()*.3,yy);g.lineTo(x+w,yy+hh*.3);g.lineTo(x+w,yy+hh);g.lineTo(x+w*R()*.5,yy+hh*.8);g.fill()}}
   g.restore()}
 
+/* the seconds since a story flag last changed (p[k+'D'] = where it points now); arriving at a step directly counts as long settled */
+function KMclock(p,k,on){const to=on?1:0;if(p[k+'D']==null){p[k+'D']=to;p[k+'E']=99}if(p[k+'D']!==to){p[k+'D']=to;p[k+'E']=0}p[k+'E']+=DT;return p[k+'E']}
+/* one person's way along the street as one body: from pose a (yaw ya) at x0 he turns toward x1 (pre seconds), steps off, walks at v units/s
+   (the kit's stride: .62 body heights a cycle), slows down and settles into pose b (yaw yb). Returns fiPerson's x, pose, ph, mix, yaw, T */
+function KMtrip(s,o){const h=o.h,D=Math.abs(o.x1-o.x0),sg=Math.sign(o.x1-o.x0)||1,v=o.v||.2,ta=.5,pre=o.pre==null?.5:o.pre,Tw=D/v+ta,T=pre+Tw+.6,yw=sg>0?0:Math.PI;
+  const w=clamp(s-pre,0,Tw),d=w<ta?v*w*w/(2*ta):w>Tw-ta?D-v*(Tw-w)*(Tw-w)/(2*ta):v*ta/2+v*(w-ta);
+  const ph=(o.ph0||0)+d/(h*.62),x=o.x0+sg*d,kin=clamp(s/(pre+ta*.9)),kout=clamp((s-(pre+Tw-ta*1.2))/(ta*1.2+.5));
+  let pose='walk',mix=null;if(kout>0)mix={pose:o.b,k:kout};else if(kin<1){pose=o.a;mix={pose:'walk',k:kin,step:true}}
+  const yaw=kout>0?fiTurn(yw,o.yb,kout,.1,.9):fiTurn(o.ya,yw,kin,0,.8);
+  return{x,ph,pose,mix,yaw,T,Tw:pre+Tw}}
 /* ---------- what moves ---------- */
 function KMstrasse(S){const LT=S.LT,t=S.t,p=S.p,mist=KMez(S,'mist',.8),eve=KMez(S,'eve',.9),aft=KMez(S,'aft',1.1),shop=KMez(S,'shop',.7),lm=KMez(S,'lm',1.6),af=KMez(S,'af',1.6),bk=KMez(S,'bk',1.6),cu=KMez(S,'cu',1.6),np=KMez(S,'np',.9);
   S.cache('sky',.05,V=>KMsky(V,LT));
@@ -7423,20 +7590,44 @@ function KMstrasse(S){const LT=S.LT,t=S.t,p=S.p,mist=KMez(S,'mist',.8),eve=KMez(
     {const[wx,wy,ww,wh]=KM.win,[dx,dy,dw,dh]=KM.door;if(shop>.02){g.save();g.globalAlpha=shop;g.fillStyle='rgb(150,110,70)';g.fillRect(wx,wy,ww,wh);g.fillStyle='rgb(120,86,56)';g.fillRect(dx,dy,dw,dh);
         g.fillStyle='rgb(206,150,80)';for(let r=0;r<3;r++)for(let i=0;i<5;i++){g.beginPath();g.ellipse(wx+ww*(.12+i*.19),wy+wh*(.28+r*.27),ww*.075,wh*.06,0,0,TAU);g.fill()}
         g.fillStyle='rgb(214,170,96)';g.fillRect(wx+ww*.05,wy+wh*.12,ww*.9,wh*.03);g.fillStyle='rgba(255,236,200,.14)';g.fillRect(wx,wy,ww,wh*.5);g.restore()}
-      /* the panels: six boards over the window, two over the door; each goes when shop passes its turn */
-      const n=8;for(let i=0;i<n;i++){const k=clamp(1-(shop*n-i)),x=i<6?wx+ww*i/6:dx+dw*(i-6)/2,w=i<6?ww/6:dw/2,y=i<6?wy:dy,h=i<6?wh:dh;if(k<.02)continue;
+      /* the panels: six boards over the window, two over the door; each goes when shop passes its turn, the door's first (the baker comes out) */
+      const n=8;for(let i=0;i<n;i++){const k=clamp(1-(shop*n-i)),j=(i+6)%n,x=j<6?wx+ww*j/6:dx+dw*(j-6)/2,w=j<6?ww/6:dw/2,y=j<6?wy:dy,h=j<6?wh:dh;if(k<.02)continue;
         g.save();g.globalAlpha=k;g.fillStyle=kuL(i%2?'62,92,78':'56,86,72',LT,.5);g.fillRect(x+.001,y,w-.002,h);g.fillStyle='rgba(0,0,0,.25)';g.fillRect(x+w-.003,y,.003,h);g.fillStyle='rgba(200,190,160,.5)';g.fillRect(x+w*.4,y+h*.48,w*.2,.006);g.restore()}}
-    /* the poster: the old bills, then the Commune's poster pasted (still damp), torn at the end, a white one over it after */
-    {const[x,y,w,h]=KM.post,st=p.post|0;if(np>.02)KMposter(x,y,w,h,Math.min(1,np),st);if(st===1&&S.step&&NOW-S.step.t0<6){const k=1-smooth(1,6,NOW-S.step.t0);g.fillStyle=`rgba(255,255,255,${.12*k})`;g.fillRect(x,y,w,h)}}
-    /* the bill-sticker: back to us, brush to the wall; his bucket */
-    if(af>.02){const x=KM.aff[0];stFade(af,x-.12,fy-H*1.1,x+.12,fy+.03,()=>{const o=fiPerson(x,fy,H,LT,{cos:KMCOS.af,pose:KMP.paste,view:'back',face:1,t,seed:41});
-        g.strokeStyle='rgb(110,90,60)';g.lineWidth=px*2.4;g.beginPath();g.moveTo(o.hand[0],o.hand[1]);g.lineTo(o.hand[0]+.006,o.hand[1]-.03);g.stroke();g.fillStyle='rgb(200,190,160)';g.fillRect(o.hand[0]-.006,o.hand[1]-.04,.016,.012)});
-      g.save();g.globalAlpha=af;g.fillStyle=kuL('120,110,96',LT,.55);g.fillRect(x+.035,fy-.04,.034,.04);g.fillStyle='rgba(255,248,236,.25)';g.fillRect(x+.035,fy-.04,.034,.004);g.restore()}
-    /* the baker in his door; later handing a loaf across to a woman of the quarter, who pays */
-    if(bk>.02){const x=KM.bak[0],pose=p.sell?KMP.hand:'stand';stFade(bk,x-.12,fy-H*1.1,x+.12,fy+.03,()=>{const o=fiPerson(x,fy,H,LT,{cos:KMCOS.bk,pose,view:'q',face:-1,t,seed:43});
-        if(p.sell){g.fillStyle='rgb(196,140,74)';g.beginPath();g.ellipse(o.hand[0]-.012,o.hand[1],.022,.008,-.1,0,TAU);g.fill();g.fillStyle='rgba(255,230,180,.35)';g.fillRect(o.hand[0]-.03,o.hand[1]-.005,.03,.002)}})}
-    if(cu>.02){const x=KM.cus[0];stFade(cu,x-.12,fy-H*1.1,x+.14,fy+.03,()=>{const o=fiPerson(x,fy,H*.96,LT,{cos:KMCOS.fr,pose:KMP.hand,view:'q',face:1,t:t+1,seed:44});
-        g.fillStyle='rgb(206,196,170)';for(let i=0;i<2;i++){g.beginPath();g.arc(o.hand[0]+.004+i*.007,o.hand[1]-.002,.0032,0,TAU);g.fill()}})}
+    /* the bill-sticker (one body): he walks in from the left with his bucket, stops at the wall, sets the bucket down as he turns his back
+       to us and pastes; the new poster unrolls under his brush. When he is done he takes the bucket up, turns and walks off to the left. */
+    const PI=Math.PI,xs=.18;let wipe=1;
+    let drawAf;{const x=KM.aff[0],on=p.af?1:0;if(p.afCD!==on&&on)p.afWipe=(p._np||0)<.5;const c=KMclock(p,'afC',p.af);let o=null,bt=1;
+      if(on){const r=KMtrip(c,{x0:xs,x1:x,h:H,a:'walk',ya:0,b:'stand',yb:0,pre:0}),Ta=r.T-.45;
+        if(c<Ta){o=r;bt=0}else{const k=clamp((c-Ta)/1.5);o={x,pose:'stand',mix:{pose:KMP.paste,k,step:true,arm:[.4,1],arm2:[.45,1]},yaw:fiTurn(0,-PI/2,k,0,.55)};bt=smooth(.05,.4,k)}
+        if(p.afWipe)wipe=clamp((c-Ta-.7)/1.8)}
+      else if(c<1.3){const k=c/1.3;o={x,pose:KMP.paste,mix:{pose:'stand',k,step:true},yaw:fiTurn(-PI/2,PI,k,.15,1)};bt=1-smooth(.45,.85,k)}
+      else{const r=KMtrip(c-1.3,{x0:x,x1:xs-.3,h:H,a:'walk',ya:PI,b:'walk',yb:PI,pre:0});if(c-1.3<r.T)o=r;bt=0}
+      drawAf=()=>{if(o){const q=fiPerson(o.x,fy,H,LT,{cos:KMCOS.af,pose:o.pose,ph:o.ph,mix:o.mix,yaw:o.yaw,t,seed:41}),hd=q.hand,h2=q.hand2;
+        g.strokeStyle='rgb(110,90,60)';g.lineWidth=px*2.4;g.beginPath();g.moveTo(hd[0],hd[1]);g.lineTo(hd[0]+.006,hd[1]-.03);g.stroke();g.fillStyle='rgb(200,190,160)';g.fillRect(hd[0]-.006,hd[1]-.04,.016,.012);
+        /* the bucket: hanging from his left hand, or standing at his feet */
+        const bx=lerp(h2[0]-.017,x+.035,bt),by=lerp(h2[1]+.046,fy,bt);
+        if(bt<1){g.strokeStyle='rgb(70,64,56)';g.lineWidth=px*1.2;g.beginPath();g.moveTo(bx+.004,by-.04);g.lineTo(h2[0],h2[1]);g.lineTo(bx+.03,by-.04);g.stroke()}
+        g.fillStyle=kuL('120,110,96',LT,.55);g.fillRect(bx,by-.04,.034,.04);g.fillStyle='rgba(255,248,236,.25)';g.fillRect(bx,by-.04,.034,.004)}}}
+    /* the poster (drawn before him): the old bills, then the Commune's poster pasted (still damp; it unrolls as he pastes), torn at the end, a white one over it after */
+    {const[x,y,w,h]=KM.post,st=p.post|0;if(np>.02&&wipe>.005){g.save();g.beginPath();g.rect(x-.01,y-.01,(w+.02)*wipe,h+.02);g.clip();KMposter(x,y,w,h,Math.min(1,np),st);g.restore()}
+      if(st===1&&S.step&&NOW-S.step.t0<6){const k=1-smooth(1,6,NOW-S.step.t0);g.fillStyle=`rgba(255,255,255,${.12*k*wipe})`;g.fillRect(x,y,w*wipe,h)}}
+    drawAf();
+    /* the baker (one body): he steps out of his door and turns to the street; when he sells, he holds the loaf across once the woman
+       has come up; when he goes, he turns and steps back into the shop */
+    {const x=KM.bak[0],c=KMclock(p,'bkC',p.bk),cs=p.cu?1.1:3.4;let o=null,al=1,y=fy;
+      if(p.bk){const s=c-cs;if(s>=0){const e=clamp(s/1.5),k=clamp((s-1.1)/1.1),ks=clamp((c-4)/1.1);y=fy-.03*(1-easeIO(e));al=smooth(0,.4,s);
+          if(k<=0)o={pose:'walk',ph:.25+e*.9,yaw:PI/2};else if(k<1||!p.sell||ks<=0)o={pose:'walk',ph:1.15,mix:{pose:'stand',k,step:true},yaw:fiTurn(PI/2,PI*.75,k,.1,.9)};
+          else o={pose:'stand',mix:{pose:KMP.hand,k:ks,arm:[.2,1]},yaw:PI*.75}}}
+      else if(c<2){const k=clamp(c/1.1),e=clamp((c-.7)/1.2);o={pose:p._sold?KMP.hand:'stand',mix:{pose:'walk',k,step:true},ph:e*.9,yaw:fiTurn(PI*.75,PI*1.5,k,0,.7)};y=fy-.03*easeIO(e);al=1-smooth(.2,.9,e)}
+      if(p.bk)p._sold=p.sell&&c>4;
+      if(o&&al>.02)stFade(al,x-.12,y-H*1.1,x+.12,y+.03,()=>{const q=fiPerson(x,y,H,LT,{cos:KMCOS.bk,pose:o.pose,ph:o.ph,mix:o.mix,yaw:o.yaw,t,seed:43});
+        if(p.sell||p._sold){g.fillStyle='rgb(196,140,74)';g.beginPath();g.ellipse(q.hand[0]-.012,q.hand[1],.022,.008,-.1,0,TAU);g.fill();g.fillStyle='rgba(255,230,180,.35)';g.fillRect(q.hand[0]-.03,q.hand[1]-.005,.03,.002)}})}
+    /* a woman of the quarter (one body): she walks up from the left, stops at the shop and holds out her coins; then turns and goes */
+    {const x=KM.cus[0],c=KMclock(p,'cuC',p.cu),x0=.12;let o=null;
+      if(p.cu){const r=KMtrip(c,{x0,x1:x,h:H*.96,a:'walk',ya:0,b:'stand',yb:PI/4,pre:0});if(c<r.T-.2)o=r;else{const k=clamp((c-r.T+.2)/1.1);o={x,pose:'stand',mix:{pose:KMP.hand,k,arm:[.15,1]},yaw:PI/4}}}
+      else{const r=KMtrip(c,{x0:x,x1:x0-.3,h:H*.96,a:KMP.hand,ya:PI/4,b:'walk',yb:PI,pre:.6});if(c<r.T)o=r}
+      if(o){const q=fiPerson(o.x,fy,H*.96,LT,{cos:KMCOS.fr,pose:o.pose,ph:o.ph,mix:o.mix,yaw:o.yaw,t:t+1,seed:44});
+        g.fillStyle='rgb(206,196,170)';for(let i=0;i<2;i++){g.beginPath();g.arc(q.hand[0]+.004+i*.007,q.hand[1]-.002,.0032,0,TAU);g.fill()}}}
     /* Louise Michel at the foot of the barricade, reading */
     if(lm>.02){const[x,y]=KM.lm;stFade(lm,x-.12,y-H*1.1,x+.14,y+.03,()=>fiPerson(x,y,H*.95,LT,{cos:KMCOS.lm,pose:'read',view:'q',face:-1,t,seed:45}))}
     /* evening at the end of May: the light sinks, warm from the west */
@@ -7668,16 +7859,22 @@ function WBtable(){const[t0,t1,ty]=WBG.tab,fy=WBG.fy;g.fillStyle='rgba(0,0,0,.4)
 
 /* one seated listener from behind, and the bentwood chair under him (the back hoop drawn over his coat) */
 function WBsitter(x,y,h,r,i,t,o){o=o||{};const LT=WBlamp(x,y-h*.5),cos=WBcos(r,i),sd=40+r*10+i;
-  if(o.stand>.015)stFade(o.stand,x-h*.35,y-h*1.08,x+h*.35,y+h*.06,()=>fiPerson(x,y,h,LT,{cos,pose:'stand',view:'back',t,seed:sd}));
-  if(1-(o.stand||0)>.015)stFade(1-(o.stand||0),x-h*.4,y-h*.8,x+h*.4,y+h*.06,()=>{const P=fiPerson(x,y,h,LT,{cos,pose:o.pose||'stool',view:o.view||'back',face:o.face||1,t,seed:sd,shadow:false});
+  /* o.stand: progress of getting up (one body that moves, stool -> stand); o.mix: a pose change of his own; the chair stays */
+  const su=o.stand||0;{if(su>.03)fiShadow(x,y,h*.3,LT,0,.26*smooth(.3,.9,su));
+    const P=fiPerson(x,y,h,LT,{cos,pose:o.pose||'stool',mix:su>0?{pose:'stand',k:su}:o.mix,yaw:o.yaw!=null?o.yaw:fiYaw({view:o.view||'back',face:o.face||1}),t,seed:sd,shadow:false});
     const sy=y-h*.265,c='rgb(40,28,20)';g.strokeStyle=c;g.lineWidth=h*.016;g.lineCap='round';g.beginPath();
     for(const s of[-1,1]){g.moveTo(x+s*h*.1,y);g.lineTo(x+s*h*.11,sy)}g.moveTo(x-h*.09,sy+h*.012);g.bezierCurveTo(x-h*.1,sy-h*.18,x+h*.1,sy-h*.18,x+h*.09,sy+h*.012);g.stroke();
-    if(o.after)o.after(P)})}
+    if(o.after)o.after(P)}}
 
 /* ---------- the hall: what moves ---------- */
 function WBsaal(S){const t=S.t,p=S.p,ez=(k,to,r=1.6)=>{p[k]=p[k]==null?to:p[k]+(to-p[k])*(1-Math.exp(-DT*r));return p[k]};
-  const P={};for(const k of['sit','rest','count'])P[k]=ez('f_'+k,(p.mw||'sit')===k?1:0,1.8);
-  const up=ez('up',p.up?1:0,1.2),wr=ez('wr',p.wr?1:0,1.6),les=ez('les',p.les?1:0,1.2),fy=WBG.fy;
+  /* Weber gets up (wu 1.9 s, down 1.6 s); standing, he turns a little and raises his hand to count (wc 1.2 s); one after the other */
+  /* a move starts once the camera has arrived (d s after the step began); once under way, or on arrival straight at the step, it holds */
+  const go=(k,f,d=.7)=>!!f&&(p[k]==null||p[k]>0||!S.step||NOW-S.step.t0>d);
+  const mw=p.mw||'sit',wc0=p.wc==null?(mw==='count'?1:0):p.wc,wu=fiRamp(p,'wu',go('wu',mw!=='sit')||wc0>.02,1.9,1.6),wc=fiRamp(p,'wc',go('wc',mw==='count')&&wu>.98,1.2,1.0);
+  /* the first row gets up one after the other (each 1.6 s, the next when the one before is 40 % up) */
+  const ur=fiRamp(p,'ur',go('ur',p.up,.5),1.6+5*.65,1.4+5*.55),urk=i=>{const T=ur*(1.6+5*.65);return clamp((T-i*.65)/1.6)};
+  const up=ur,wr=fiRamp(p,'wrk',go('wrk',p.wr,.8),1.3,.9),les=fiRamp(p,'lesK',go('lesK',p.les,.9),2.6,2.4),fy=WBG.fy;
   S.cache('aussen',1,VB=>WBout(VB));
   /* outside: the patrol passing (step „stadt“), a man reading at the pillar (step „glaube“) */
   S.layer(1,VB=>{const st=S.step;
@@ -7686,21 +7883,28 @@ function WBsaal(S){const t=S.t,p=S.p,ez=(k,to,r=1.6)=>{p[k]=p[k]==null?to:p[k]+(
       /* the rifle, slung on the right shoulder, muzzle up */
       const r0=[o.top[0]+h*.08,o.top[1]+h*.42],r1=[o.top[0]-h*.02,o.top[1]-h*.24];g.lineCap='round';g.strokeStyle='rgb(18,16,16)';g.lineWidth=h*.03;g.beginPath();g.moveTo(...r0);g.lineTo(...r1);g.stroke();
       g.strokeStyle='rgba(150,128,96,.55)';g.lineWidth=h*.008;g.beginPath();g.moveTo(r0[0]+h*.012,r0[1]);g.lineTo(r1[0]+h*.01,r1[1]);g.stroke()}}
-    if(les>.015){const x=WBG.pil[0]+.1;stFade(les,x-.12,.38,x+.12,.78,()=>fiPerson(x,.76,.32,fiLamp(WBLTO,x,.6,WBG.sl[0],WBG.sl[1],.7),{cos:WBCOS.cv,pose:'stand',view:'qb',face:-1,t,seed:71,shadow:false}))}});
+    if(les>0&&les<1){const x1=WBG.pil[0]+.1,x0=.84,h=.32,yE=Math.PI*1.25,inn=!!p.les;let x,yaw,P,mk,ph;
+      if(inn){const m=clamp(les/.8),e=1-Math.pow(1-m,1.6);x=lerp(x0,x1,e);ph=(x0-x)/(h*.72);mk=smooth(.72,1,les);yaw=fiTurn(Math.PI,yE,les,.76,1);
+        P={pose:'walk',ph,mix:{pose:'stand',k:mk,step:true}}}
+      else{const j=1-les,m=clamp((j-.22)/.78),e=Math.pow(m,1.4);x=lerp(x1,x0,e);ph=(x-x1)/(h*.72);yaw=fiTurn(yE,Math.PI*2,j,0,.26);
+        P={pose:'stand',ph,mix:{pose:'walk',k:smooth(.08,.3,j),step:true}}}
+      fiPerson(x,.76,h,fiLamp(WBLTO,x,.6,WBG.sl[0],WBG.sl[1],.7),Object.assign(P,{cos:WBCOS.cv,yaw,t,seed:71,shadow:false}))}
+    else if(les>=1){const x=WBG.pil[0]+.1;fiPerson(x,.76,.32,fiLamp(WBLTO,x,.6,WBG.sl[0],WBG.sl[1],.7),{cos:WBCOS.cv,pose:'stand',view:'qb',face:-1,t,seed:71,shadow:false})}});
   S.cache('saal',1,VB=>WBroom(VB));
   /* Weber: seated over his notes, standing with his hands on the table, a hand raised */
   S.layer(1,VB=>{const x=WBG.mx,h=WBG.mh,LT=WBlamp(x,fy-.25),box=[x-.22,fy-h*1.12,x+.22,fy+.04];
-    if(P.sit>.015)stFade(P.sit,...box,()=>fiPerson(x,fy,h,LT,{cos:WBCOS.mw,pose:WBP.note,view:'front',t,seed:5,shadow:false}));
-    if(P.rest>.015)stFade(P.rest,...box,()=>fiPerson(x,fy,h,LT,{cos:WBCOS.mw,pose:WBP.rest,view:'front',t,seed:5}));
-    if(P.count>.015)stFade(P.count,...box,()=>fiPerson(x,fy,h,LT,{cos:WBCOS.mw,pose:WBP.count,view:'q',face:-1,t,seed:5}))});
+    if(wu>.03)fiShadow(x,fy,h*.3,LT,0,.26*smooth(.3,.9,wu));
+    if(wc<=0)fiPerson(x,fy,h,LT,{cos:WBCOS.mw,pose:WBP.note,mix:{pose:WBP.rest,k:wu},view:'front',t,seed:5,shadow:false});
+    else fiPerson(x,fy,h,LT,{cos:WBCOS.mw,pose:WBP.rest,mix:{pose:WBP.count,k:wc,arm:[.3,1]},yaw:fiTurn(Math.PI/2,Math.PI*.75,wc,.05,.6),t,seed:5,shadow:false})});
   S.cache('tisch',1,()=>WBtable());
   /* the first row (nearest to him): they stand up at the end */
-  S.layer(1,()=>{const R=WBR[0];R.x.forEach((x,i)=>WBsitter(x,R.y,R.h,0,i,t,{stand:up}))});
+  S.layer(1,()=>{const R=WBR[0];R.x.forEach((x,i)=>WBsitter(x,R.y,R.h,0,i,t,{stand:urk([2,4,0,3,5,1][i])}))});
   S.cache('reihe2',1,()=>{const R=WBR[1];R.x.forEach((x,i)=>{if(i!==2)WBsitter(x,R.y,R.h,1,i,0)})});
   /* the student in the second row who writes along: his notebook held on his knee */
   S.layer(1,()=>{const R=WBR[1],x=R.x[2],h=R.h;
-    WBsitter(x,R.y,h,1,2,t,{pose:wr>.5?WBP.note:'stool',view:'qb',face:1,after:P=>{if(wr<.05)return;const a=P.hand,b=P.hand2,mx=(a[0]+b[0])/2+h*.03,my=Math.min(a[1],b[1])-h*.01;
-      g.save();g.globalAlpha*=wr;g.fillStyle='rgb(222,214,192)';g.beginPath();g.moveTo(mx-h*.07,my);g.lineTo(mx+h*.08,my-h*.012);g.lineTo(mx+h*.085,my+h*.05);g.lineTo(mx-h*.065,my+h*.06);g.closePath();g.fill();
+    /* he bends over the notebook on his knee (wr 1.1 s); the notebook shows once his hands are there */
+    WBsitter(x,R.y,h,1,2,t,{pose:'stool',mix:{pose:WBP.note,k:wr},view:'qb',face:1,after:P=>{const wa=smooth(.55,.9,wr);if(wa<.02)return;const a=P.hand,b=P.hand2,mx=(a[0]+b[0])/2+h*.03,my=Math.min(a[1],b[1])-h*.01;
+      g.save();g.globalAlpha*=wa;g.fillStyle='rgb(222,214,192)';g.beginPath();g.moveTo(mx-h*.07,my);g.lineTo(mx+h*.08,my-h*.012);g.lineTo(mx+h*.085,my+h*.05);g.lineTo(mx-h*.065,my+h*.06);g.closePath();g.fill();
       g.fillStyle='rgba(60,56,60,.5)';for(let k=0;k<4;k++)g.fillRect(mx-h*.05,my+h*(.012+k*.011),h*(k===3?.06:.1),h*.003);
       g.strokeStyle='rgb(40,36,34)';g.lineWidth=h*.008;g.beginPath();const q=mx+h*.03*Math.sin(t*2.4);g.moveTo(q,my+h*.035);g.lineTo(q+h*.03,my-h*.03);g.stroke();g.restore()}})});
   S.cache('reihe3',1,()=>{const R=WBR[2];R.x.forEach((x,i)=>WBsitter(x,R.y,R.h,2,i,0))});
@@ -7888,7 +8092,11 @@ function KOfahne(S,k){const[x,y,w,h]=KOZ.fw,T=k.T,op=k.st>=2?1:smooth(0,1,T),pe=
   if(op>.02){g.save();g.globalAlpha*=op;g.fillStyle='rgb(34,32,38)';g.fillRect(x,y,w,h);g.fillStyle='rgb(200,196,186)';g.fillRect(x+w-.006,y,.006,h);g.fillStyle='rgba(214,210,200,.9)';g.fillRect(x+w*.62,y+.002,.004,h-.004);g.restore();
     g.fillStyle=`rgb(${ltc('206,200,190',KOLO,.8)})`;g.fillRect(x-.006,y+h,w+.012,.006)}
   /* the one who hangs it out: a woman in a dark blouse, seen in the window */
-  if(pe>.02){g.save();g.beginPath();g.rect(x,y,w,h+.002);g.clip();stFade(pe,x-.04,y-.02,x+.08,y+h+.04,()=>fiPerson(x+w*.45,y+h+.035,.1,KOLO,{cos:{f:1,top:'58,52,60',len:.3,sl:'l',legs:'60,54,60',hs:'bun',hair:'dk',skin:FI_SKIN[0]},pose:KOP.halt,view:'front',t:S.t,seed:3,shadow:false}));g.restore()}
+  /* (she walks in from the side of the window, turns to us and holds the flag out; then turns and walks off, head first) */
+  if(k.st<2&&T>1&&T<5.6){g.save();g.beginPath();g.rect(x,y,w,h+.002);g.clip();const X0=x+w*.45,st=.1*.62;let px,P;
+    if(T<4.6){const ki=clamp((T-1)/.9);px=X0+w*1.1*(1-easeIO(clamp(ki/.75)));P={pose:'walk',ph:(px-X0)/st,mix:{pose:KOP.halt,k:smooth(.55,1,ki),step:true},yaw:fiTurn(Math.PI,Math.PI/2,ki,.55,1)}}
+    else{const ko=clamp((T-4.6)/1);px=X0+w*1.1*easeIO(clamp((ko-.25)/.75));P={pose:KOP.halt,ph:(px-X0)/st,mix:{pose:'walk',k:smooth(.08,.35,ko),step:true},yaw:fiTurn(Math.PI/2,0,ko,0,.3)}}
+    fiPerson(px,y+h+.035,.1,KOLO,Object.assign(P,{cos:{f:1,top:'58,52,60',len:.3,sl:'l',legs:'60,54,60',hs:'bun',hair:'dk',skin:FI_SKIN[0]},t:S.t,seed:3,shadow:false}));g.restore()}
   /* the flag: hangs from a short crossbar at the sill, unrolling downward; red cloth, folds, nothing else */
   if(un>.01){const fx=x+w*.5,fy=y+h+.004,L=.16*un,fwd=.036;g.fillStyle='rgb(40,36,34)';g.fillRect(fx-fwd*.62,fy-.002,fwd*1.24,.004);
     const gr=g.createLinearGradient(fx-fwd/2,0,fx+fwd/2,0);for(let i=0;i<=6;i++){const v=i/6,s=.5+.5*Math.cos(v*TAU*2.2+.6);gr.addColorStop(v,`rgb(${Math.round(120+52*s)},${Math.round(28+12*s)},${Math.round(30+8*s)})`)}
@@ -7967,15 +8175,17 @@ function KOtisch(){const[x0,x1,ty,by]=KOZ.desk,LT=KOLZ;g.fillStyle='rgba(0,0,0,.
   {const lx=x0+.07;g.fillStyle='rgb(150,120,60)';g.fillRect(lx-.025,ty-.008,.05,.006);g.fillRect(lx-.003,ty-.07,.006,.064);g.fillStyle='rgb(40,82,56)';
     g.beginPath();g.moveTo(lx-.05,ty-.06);g.quadraticCurveTo(lx,ty-.1,lx+.05,ty-.06);g.closePath();g.fill();g.fillStyle='rgba(180,230,190,.25)';g.fillRect(lx-.04,ty-.075,.03,.006)}}
 /* Kelsen: what he does in each step (p.kz: 0 reads, 1 the walk to the window (timed), 2 at the window, 3 packs books into a crate) */
-function KOkelsen(S){const p=S.p,m=p.kz||0,T=NOW-(p.kzT||0),h=KOZ.kh,y=KOZ.ky,t=S.t,LT=KOLZ,dk=KOZ.desk;let x=KOZ.kx,pose,mix=null,yaw=Math.PI/2,walk=null,brille=1,blH=0,paper=null,book=null;
+function KOkelsen(S){const p=S.p,T=NOW-(p.kzT||0),m=p.kz===2&&T<9?1:p.kz||0,h=KOZ.kh,y=KOZ.ky,t=S.t,LT=KOLZ,dk=KOZ.desk;let x=KOZ.kx,pose,mix=null,yaw=Math.PI/2,walk=null,brille=1,blH=0,paper=null,book=null;
   if(m===0){pose=KOP.lese;paper={f:0}}
-  else if(m===1){const f=smooth(0,1.4,T),lp=smooth(1.3,1.9,T),gu=smooth(2.0,2.6,T),gd=smooth(2.6,3.2,T),su=smooth(3.3,4.4,T),wk=clamp((T-4.4)/3),tu=smooth(7.4,8.3,T);
+  /* one body through the whole step: he folds the paper, lays it down, takes off his glasses, gets up (1.6 s), turns, walks to the window
+     (the stride fades in and out with the pace), turns his back to the room. A click on to the next step lets the walk finish (m stays 1). */
+  else if(m===1){const f=smooth(0,1.4,T),lp=smooth(1.3,1.9,T),gu=smooth(2.0,2.6,T),gd=smooth(2.6,3.2,T),su=clamp((T-3.3)/1.6),wx=smooth(4.9,7.9,T),wl=smooth(4.95,5.4,T)*(1-smooth(7.4,7.9,T)),tu=clamp((T-7.9)/1.1);
     if(T<1.4){pose=KOP.lese;mix={pose:KOP.falt,k:f};paper={f}}
     else if(T<2.0){pose=KOP.falt;mix={pose:KOP.leg,k:lp};paper={f:1,lay:lp}}
-    else if(T<3.3){pose=KOP.ruht;mix={pose:KOP.brille,k:gu*(1-gd)};brille=T<2.6?1:0;blH=T>=2.6&&T<3.2?1:0}
-    else if(T<4.4){pose=KOP.ruht;mix={pose:KOP.steh,k:su};brille=0}
-    else if(T<7.4){brille=0;x=lerp(KOZ.kx,KOZ.fen,wk);pose='walk';walk=wk*(KOZ.fen-KOZ.kx)/(h*.62);yaw=lerp(Math.PI/2,0,smooth(4.3,4.9,T))}
-    else{brille=0;x=KOZ.fen;pose=KOP.steh;mix={pose:KOP.hinter,k:tu};yaw=lerp(0,-Math.PI/4,tu)}}
+    else if(T<3.3){pose=KOP.leg;mix={pose:KOP.brille,k:gu*(1-gd)};brille=T<2.6?1:0;blH=T>=2.6&&T<3.2?1:0}
+    else if(T<4.9){pose=KOP.leg;mix={pose:KOP.steh,k:su};brille=0}
+    else if(T<7.9){brille=0;x=lerp(KOZ.kx,KOZ.fen,wx);pose=KOP.steh;mix={pose:'walk',k:wl,raw:1};walk=(x-KOZ.kx)/(h*.62);yaw=fiTurn(Math.PI/2,0,T-4.9,0,.55)}
+    else{brille=0;x=KOZ.fen;pose=KOP.steh;mix={pose:KOP.hinter,k:tu};yaw=fiTurn(0,-Math.PI/4,tu,0,.8)}}
   else if(m===2){brille=0;x=KOZ.fen;pose=KOP.hinter;yaw=-Math.PI/4}
   else{/* packing: to the shelf, a book in the hand, turn, bend to the crate, up, back (4.4 s a book) */
     x=KOZ.pack;const c=T%4.4;
@@ -8001,7 +8211,7 @@ function KOkiste(S,a){const p=S.p,T=NOW-(p.kzT||0),n=p.kz===3?Math.floor(T/4.4)+
   for(let k=0;k<4;k++){g.fillStyle=`rgb(${ltc(k%2?'176,140,96':'166,130,88',LT,.6)})`;g.fillRect(cx-w/2,by-hh+k*hh/4,w,hh/4-.002)}
   g.fillStyle='rgba(40,28,18,.5)';g.fillRect(cx-w/2+.01,by-hh,.008,hh);g.fillRect(cx+w/2-.018,by-hh,.008,hh);g.restore()}
 /* what lies on the desk or is held over it, drawn after the desk: the newspaper (open, folded, laid down), the glasses */
-function KOauf(S){const p=S.p,m=p.kz||0,T=NOW-(p.kzT||0),h=KOZ.kh,dk=KOZ.desk,q=p.kzO;if(!q)return;const o=q.o,paper=q.paper;
+function KOauf(S){const p=S.p,T=NOW-(p.kzT||0),m=p.kz===2&&T<9?1:p.kz||0,h=KOZ.kh,dk=KOZ.desk,q=p.kzO;if(!q)return;const o=q.o,paper=q.paper;
   /* the newspaper: open between the hands, folded twice, laid on the desk */
   if(paper){const f=paper.f,lay=paper.lay||0;if(lay<.99){const a=o.hand,b=o.hand2,cx=(a[0]+b[0])/2,cy=(a[1]+b[1])/2,pw=h*.36*(1-f*.72),ph=h*.21*(1-f*.35);
       g.save();g.translate(lerp(cx,dk[0]+.12,lay),lerp(cy,dk[2]-.004,lay));g.scale(1,1-lay*.85);g.fillStyle='rgb(222,216,198)';g.fillRect(-pw/2,-ph*.78,pw,ph);
@@ -8065,12 +8275,20 @@ function KOzettel(LT){const[x,y,w,h]=KOF.note;g.fillStyle='rgba(0,0,0,.25)';g.fi
   g.fillStyle='rgb(150,40,36)';g.beginPath();g.arc(x+w/2,y+.004,.0025,0,TAU);g.fill()}
 /* the two students: both read; then one shrugs, turns, walks to the next door and goes in, where a lecture is running */
 function KOstud(S){const p=S.p,T=p.flT==null?99:NOW-p.flT,fy=KOF.fy,h=KOF.h,t=S.t,LT=KOLF;
+  /* the floor of the lecture room inside the open leaf, so that he walks on something when he goes in */
+  {const[dx,,dw]=KOF.dB,fg=g.createLinearGradient(0,fy-.045,0,fy);fg.addColorStop(0,'rgb(112,92,68)');fg.addColorStop(1,'rgb(140,116,86)');g.fillStyle=fg;g.fillRect(dx+dw*.11,fy-.045,dw*.39,.045)}
   fiPerson(KOF.s1,fy,h,LT,{cos:KOCOS.st,pose:KOP.lies,view:'qb',face:1,t,seed:21});
   let x=KOF.s2,pose=KOP.lies,mix=null,yaw=Math.PI+Math.PI/4,ph,a=1;
   if(T<2.6){}else if(T<3.8){mix={pose:KOP.zuck,k:Math.sin(Math.PI*smooth(2.6,3.8,T))}}
-  else if(T<4.4){yaw=lerp(Math.PI*1.25,TAU,smooth(3.8,4.4,T));pose=KOP.steh}
-  else{const d=KOF.dB[0]+.07-KOF.s2,wk=clamp((T-4.4)/3.6);x=KOF.s2+d*wk;yaw=wk<1?TAU:lerp(TAU,TAU-Math.PI/2,smooth(8,8.6,T));pose=wk<1?'walk':KOP.steh;ph=wk*d/(h*.62);a=1-smooth(8.4,9.4,T)}
-  if(a>.015)stFade(a,x-h*.4,fy-h*1.08,x+h*.4,fy+h*.06,()=>fiPerson(x,fy,h,LT,{cos:KOCOS.st,pose,mix,yaw,ph,t,seed:24}))}
+  /* he turns away from the board (1.4 s), walks to the open door, turns his back to us and walks in among the benches; the door frame
+     covers him, he goes darker and smaller in the room, only then he fades */
+  else if(T<5.2){const k=clamp((T-3.8)/1.4);yaw=fiTurn(Math.PI*1.25,TAU,k,.1,.85);mix={pose:KOP.steh,k,step:true}}
+  else{const d=KOF.dB[0]+.07-KOF.s2,wx=smooth(5.2,8.8,T),dd=clamp((T-9.1)/1.7);x=KOF.s2+d*wx;pose=KOP.steh;
+    mix={pose:'walk',k:Math.max(smooth(5.2,5.65,T)*(1-smooth(8.35,8.8,T)),smooth(9.1,9.4,T)),raw:1};ph=(x-KOF.s2+.2*dd)/(h*.62);
+    yaw=TAU-Math.PI/2*smooth(8.5,9.2,T);a=1-smooth(.55,1,dd);
+    if(dd>0){const[dx,dy,dw]=KOF.dB,yy=fy-.03*easeIO(dd),hh=h*(1-.14*easeIO(dd));if(a<.015)return;g.save();g.beginPath();g.rect(dx,dy,dw/2,fy+.004-dy);g.clip();g.globalAlpha*=a;
+      fiPerson(x,yy,hh,LT,{cos:KOCOS.st,pose,mix,yaw,ph,t,seed:24,shadow:false});g.restore();return}}
+  fiPerson(x,fy,h,LT,{cos:KOCOS.st,pose,mix,yaw,ph,t,seed:24})}
 function KOflur(S){
   S.cache('ko-flur',1,VB=>{KOflurBau(VB);KOtuer(KOF.dA[0],KOF.dA[1],KOF.dA[2],KOF.fy,1,0,KOLF,VB);KOtuer(KOF.dB[0],KOF.dB[1],KOF.dB[2],KOF.fy,2,1,KOLF,VB);KOzettel(KOLF)});
   S.layer(1,()=>KOstud(S));
@@ -8177,20 +8395,24 @@ function KOamtTisch(){const[x0,x1,ty,by]=KOA.desk,LT=KOLA;g.fillStyle='rgba(0,0,
 /* the official (invented): comes in at the door in coat and hat, hangs both on the hook, walks behind the desk and turns to the room
    (p.am 1, timed from p.amT); puts a framed photo down and sits (3, timed); sits (4) */
 const KOCOS0=Object.assign({},KOCOS.bm,{head:0});
-function KObeamter(S){const p=S.p,m=p.am||0,T=NOW-(p.amT||0),h=KOA.h,y=KOA.sy,t=S.t;if(!m)return;
-  let x=KOA.sx,pose=KOP.steh,mix=null,yaw=Math.PI*.3,ph=0,mantel=0,a=1,fotoH=0,cos=KOCOS.bj;const hx=KOA.hook[0]+.02,st=h*.62;
+function KObeamter(S){const p=S.p,T=NOW-(p.amT||0),m=p.am===4&&T<3.4?3:p.am||0,h=KOA.h,y=KOA.sy,t=S.t;if(!m)return;
+  let x=KOA.sx,pose=KOP.steh,mix=null,yaw=Math.PI*.3,ph=0,dep=0,mantel=0,a=1,fotoH=0,cos=KOCOS.bj;const hx=KOA.hook[0]+.02,st=h*.62;
   if(m===1){mantel=1-smooth(3.4,3.9,T);cos=T<3.05?KOCOS.bm:KOCOS0;
-    if(T<.9){x=.2;yaw=Math.PI/2;a=smooth(.15,.8,T)}
-    else if(T<2.2){const k=clamp((T-.9)/1.3);x=lerp(.2,hx,k);pose='walk';yaw=0;ph=k*(hx-.2)/st}
+    /* one body: out of the dark doorway toward us (the door frame covers what is still inside), turn, a few steps to the hook, hat
+       and coat off, a few steps to the desk, turn to the room; the stride fades in and out with the pace */
+    if(T<1.0){const e=easeIO(clamp(T/1));x=.2;yaw=Math.PI/2;dep=1-e;mix={pose:'walk',k:1-smooth(.65,1,e),raw:1};ph=e*.6}
+    else if(T<2.2){const k=clamp((T-1)/1.2);x=lerp(.2,hx,easeIO(clamp((k-.12)/.88)));yaw=fiTurn(Math.PI/2,0,k,0,.35);mix={pose:'walk',k:smooth(0,.25,k)*(1-smooth(.75,1,k)),raw:1};ph=(x-.2)/st}
     else if(T<4.6){x=hx;yaw=-Math.PI/2*smooth(2.2,2.7,T)*(1-smooth(4.1,4.6,T));mix={pose:KOP.haken,k:smooth(2.6,2.95,T)*(1-smooth(3.95,4.3,T))}}
-    else if(T<6.9){const k=clamp((T-4.6)/2.3);x=lerp(hx,KOA.sx,k);pose='walk';yaw=0;ph=k*(KOA.sx-hx)/st}
+    else if(T<6.9){x=lerp(hx,KOA.sx,smooth(4.6,6.9,T));mix={pose:'walk',k:smooth(4.6,4.95,T)*(1-smooth(6.55,6.9,T)),raw:1};yaw=0;ph=(x-hx)/st}
     else{yaw=Math.PI*.3*smooth(6.9,7.5,T)}}
-  else if(m===3){fotoH=T>.15&&T<1?1:0;if(T<1.5)mix={pose:KOP.foto,k:Math.sin(Math.PI*smooth(.1,1.4,T))};else mix={pose:KOP.sitzt,k:smooth(1.6,2.8,T)}}
+  else if(m===3){fotoH=T>.15&&T<1?1:0;if(T<1.5)mix={pose:KOP.foto,k:Math.sin(Math.PI*smooth(.1,1.4,T))};else mix={pose:KOP.sitzt,k:clamp((T-1.6)/1.7)}}
   else pose=KOP.sitzt;
   p.amHut=m!==1||T>3.05?1:0;p.amMantel=m!==1||T>3.7?1:0;p.amFoto=(m===3&&T>=1)||m>3?1:0;
   const box=[x-h*.45,y-h*1.1,x+h*.45,y+h*.06],L=fiLamp(KOLA,x,y-h*.6,1.55,.42,3),q={pose,mix,yaw,ph,t,seed:31};let o=null;
-  const one=(c,k)=>{if(k<.015)return;stFade(k*a,...box,()=>{o=fiPerson(x,y,h,L,Object.assign({cos:c},q))})};
-  if(m===1&&mantel<1){one(KOCOS.bj,1-mantel)}one(m===1?cos:KOCOS.bj,m===1?mantel:1);
+  /* (the coat coming off is the only cross-fade left: the same body twice, in coat and without) */
+  const one=(c,k)=>{if(k<.015)return;stFade(k*a,...box,()=>{o=fiPerson(x,y-.04*dep,h*(1-.1*dep),L,Object.assign({cos:c},q))})};
+  if(dep>0){const[dx,dt,dw]=KOA.door;g.save();g.beginPath();g.rect(dx,dt,dw,KOA.fy+.002-dt);g.rect(-2,KOA.fy+.002,6,3);g.clip()}
+  if(m===1&&mantel<1){one(KOCOS.bj,1-mantel)}one(m===1?cos:KOCOS.bj,m===1?mantel:1);if(dep>0)g.restore();
   if(o&&fotoH){p.amFx=o.hand[0];g.fillStyle='rgb(60,44,30)';g.fillRect(o.hand[0]-.013,o.hand[1]-.034,.026,.034);g.fillStyle='rgb(200,196,186)';g.fillRect(o.hand[0]-.009,o.hand[1]-.03,.018,.026)}}
 /* the opened door while he comes in: the dark corridor behind, the leaf swung into the room */
 function KOtuerAuf(S){const p=S.p;if(p.am!==1)return;const T=NOW-(p.amT||0),k=1-smooth(1.3,2.1,T);if(k<.01)return;const[x,t,w]=KOA.door,fy=KOA.fy;
@@ -8546,7 +8768,7 @@ function BLstrasse(S){const t=S.t,p=S.p,ez=(k,to,r=1.3)=>{p[k]=p[k]==null?to:p[k
       /* the two casements, folded in or shut */
       g.fillStyle='rgba(30,30,34,.55)';const k=1-smooth(0,.6,op);for(const s of[0,1]){const ow=w/2*lerp(.25,1,k);g.save();g.strokeStyle='rgb(200,196,186)';g.lineWidth=.004;g.strokeRect(s?x+w-ow:x,y,ow,h);g.globalAlpha=.4+.4*k;g.fillRect(s?x+w-ow:x,y,ow,h);g.restore()}if(arm)arm()}
     /* the woman with the pram on the pavement; she looks up to the window */
-    {const[x,y]=BL.wo;fiPerson(x,y,BL.h,LT,{cos:BLCOS.wo,pose:BLP.push,mix:lu>.02?{pose:'lookUp',k:lu*.3}:null,view:'side',face:-1,t,seed:31});BLpram(BL.pram[0],BL.pram[1],BL.h*.85,LT,-1)}
+    {const[x,y]=BL.wo;fiPerson(x,y,BL.h,LT,{cos:BLCOS.wo,pose:BLP.push,mix:lu>.02?{pose:'lookUp',k:easeIO(lu*.3),raw:1}:null,view:'side',face:-1,t,seed:31});BLpram(BL.pram[0],BL.pram[1],BL.h*.85,LT,-1)}
     /* a man in a felt hat, farther along, looking at the houses */
     {const[x,y]=BL.man;fiPerson(x,y,BL.h*1.02,LT,{cos:BLCOS.man,pose:'stand',view:'qb',face:-1,t:t+3,seed:12})}
     /* the gas lamp is lit at dusk */
@@ -8802,9 +9024,18 @@ function RWchalk(k,nz,t){if(k<.01)return;const[bx0,by,bw,bh]=RWG.board,bx=nz?2.4
   g.restore()}
 
 /* ---------- the office: what moves ---------- */
+/* the three poses of the man in the office (the book is given by the scene, not by the pose) and how long a change between them takes */
+const RWPO={rwT:'write',rwL:(ph,q)=>{const P=FI_POSE.readSit(ph,q);delete P.hold;return P},rwS:'point'};
+const RWdur=(a,b)=>a===b?1:(a==='rwS'||b==='rwS')?(a==='rwT'||b==='rwT'?2.1:1.8):1.3;
 function RWplace(nz){return S=>{const t=S.t,p=S.p,LT=nz?RWLTN:RWLT,ez=(k,to,r=1.5)=>{p[k]=p[k]==null?to:p[k]+(to-p[k])*(1-Math.exp(-DT*r));return p[k]};
   const pre=nz?'n':'r',pose=(nz?p.rwN:p.rwR)||'rwT',lamp=ez(pre+'lp',(nz?p.rwNl:p.rwRl)?1:0,1.2),chalk=ez(pre+'ck',(nz?p.rwNc:p.rwRc)?1:0,1.1),P={};
-  for(const k of['rwT','rwL','rwS'])P[k]=ez(pre+k,pose===k?1:0,1.8);
+  /* one body that moves from the last pose to the new one (writing at the desk, reading in the chair, standing at the board pointing).
+     A change mid-move back to where it came from runs the same move backwards; it starts .4 s after the step (the camera arrives). */
+  {const A=pre+'A',B=pre+'B',K=pre+'K';if(p[B]==null){p[A]=p[B]=pose;p[K]=1}
+    /* coming back to this place after the other one: wait until the change of place has faded in (about 1.3 s) */
+    if(p[pre+'sn']==null||NOW-p[pre+'sn']>.25)p[pre+'rv']=NOW;p[pre+'sn']=NOW;const wt=Math.max(.4,1.4-(NOW-p[pre+'rv']));
+    if(pose!==p[B]){if(pose===p[A]&&p[K]<1){p[A]=p[B];p[B]=pose;p[K]=1-Math.max(0,p[K])}else{p[A]=p[B];p[B]=pose;p[K]=-wt/RWdur(p[A],p[B])}}
+    p[K]=Math.min(1,p[K]+DT/RWdur(p[A],p[B]))}
   const[wx0,wy,ww,wh]=RWG.win,wx=nz?2.4-wx0-ww:wx0;
   S.cache(nz?'rwOutN':'rwOutR',1,()=>{g.save();if(nz){g.translate(2.4,0);g.scale(-1,1)}RWout(nz);g.restore()});
   if(!nz)S.layer(1,()=>{g.save();g.beginPath();g.rect(wx,wy,ww,wh);g.clip();kuSnowfall(wx,wy,ww,wh,LT,{n:80,wind:.25,a:1,t,seed:5});g.restore()});
@@ -8814,9 +9045,12 @@ function RWplace(nz){return S=>{const t=S.t,p=S.p,LT=nz?RWLTN:RWLT,ez=(k,to,r=1.
     kuShaft(wx+ww/2,wy+wh*.5,ww*.8,X(RWG.win[0]+RWG.win[2]*.9),.95,ww*1.2,LT,{a:nz?.09:.07,col:nz?'255,230,190':'236,240,250',t,dust:8});
     RWchalk(chalk,nz,t);RWlamp(lamp,t,nz);
     const fl=(x,y)=>{const L=Object.assign({},LT);if(lamp>.02){L.key=mixC(LT.key,'255,214,160',.35*lamp)}return L},sx=X(RWG.chair),cos=nz?RWCOS.no:RWCOS.ra,seed=nz?33:12,box=[sx-.34,fy-h*1.05,sx+.34,fy+.04];
-    if(P.rwT>.015)stFade(P.rwT,...box,()=>fiPerson(sx,fy,h,fl(sx,fy-.3),{cos,pose:'write',view:'side',face:f,t,seed,shadow:false}));
-    if(P.rwL>.015)stFade(P.rwL,...box,()=>fiPerson(sx,fy,h,fl(sx,fy-.3),{cos,pose:'readSit',view:'side',face:f,t,seed,shadow:false}));
-    if(P.rwS>.015){const x=X(1.54);stFade(P.rwS,x-.3,fy-h*1.1,x+.3,fy+.04,()=>fiPerson(x,fy,h,fl(x,fy-.3),{cos,pose:'point',view:'side',face:f,t,seed}))}
+    {const a=p[pre+'A'],b=p[pre+'B'],k=clamp(p[pre+'K']),px=q=>q==='rwS'?X(1.54):sx,x=lerp(px(a),px(b),easeIO(k)),L=fl(x,fy-.3),
+        st=(a==='rwS'?1-smooth(0,.6,k):0)+(b==='rwS'?smooth(.4,1,k):0),
+        /* the book: picked up from the desk when he leaves the writing, laid down when he goes back to it, held while he stands */
+        hold=a==='rwT'&&b==='rwT'?null:a==='rwT'?(k>.3?'bookL':null):b==='rwT'?(k<.6?'bookL':null):'bookL';
+      if(st>.02)fiShadow(x,fy,h*.3,L,0,.26*st);
+      fiPerson(x,fy,h,L,{cos,pose:RWPO[a],mix:a!==b&&k>0?{pose:RWPO[b],k,arm:b==='rwS'?[.68,1]:a==='rwS'?[0,.45]:undefined}:undefined,hold,view:'side',face:f,t,seed,shadow:false})}
     if(lamp>.02){g.fillStyle=`rgba(10,10,18,${.32*lamp})`;g.fillRect(VB.x0,VB.y0,VB.w,VB.y1-VB.y0);RWlamp(lamp,t,nz)}
     kuGrain(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.05});kuVignette(VB.x0,VB.y0,VB.w,VB.y1-VB.y0,LT,{a:.38})})}}
 
@@ -9095,11 +9329,11 @@ function OSscene(S){const LT=S.LT,t=S.t,p=S.p,ez=(k,to,r=1.2)=>{p['_'+k]=p['_'+k
       for(const hh of[.45,.95]){const ax=x1,ay=y1-kg*hh,bx=lerp(x1-kg*2.2,x0,shut),by=lerp(y1-kg*hh+kg*.4,y0-kg*hh,shut);g.moveTo(ax,ay);g.lineTo(bx,by)}g.stroke()}]);
     /* the woman who brings the last cows up, behind them on the path */
     {const last=OSCOWS[13],wx=ph===2?1.62:last.x+.09,wy=ph===2?.9:last.y+.02;p._wx=p._wx==null?wx:p._wx+(wx-p._wx)*(1-Math.exp(-DT*1.2));p._wy=p._wy==null?wy:p._wy+(wy-p._wy)*(1-Math.exp(-DT*1.2));
-      const mv=Math.hypot(wx-p._wx,wy-p._wy)>.01;items.push([p._wy,()=>fiPerson(p._wx,p._wy,OSk(p._wy)*1.62,LT,{cos:OSCOS.f,pose:mv?'walk':'stand',hold:'staff',view:'q',face:-1,t:t+1,seed:23})])}
+      const mv=smooth(.004,.03,Math.hypot(wx-p._wx,wy-p._wy));items.push([p._wy,()=>fiPerson(p._wx,p._wy,OSk(p._wy)*1.62,LT,{cos:OSCOS.f,pose:'stand',mix:{pose:'walk',k:mv,raw:1},hold:'staff',view:'q',face:-1,t:t+1,seed:23})])}
     /* the herdsman at the hut */
     items.push([OS.hut[1]+.02,()=>fiPerson(OS.hut[0]+.08,OS.hut[1]+.02,OSk(OS.hut[1]+.02)*1.75,LT,{cos:OSCOS.m,pose:'stand',hold:'staff',view:'q',face:1,t:t+5,seed:31})]);
     /* the two mowers in the meadow below the wall, and their scythes */
-    for(const[mx,my,sd]of[[1.86,.94,41],[2.06,.985,43]]){const k=OSk(my);items.push([my,()=>{const o=fiPerson(mx,my,k*1.72,LT,{cos:OSCOS.m,pose:mow>.5?OSP.mow:OSP.rest,view:'side',face:-1,t:t*(.4+.6*mow),seed:sd});
+    for(const[mx,my,sd]of[[1.86,.94,41],[2.06,.985,43]]){const k=OSk(my);items.push([my,()=>{const o=fiPerson(mx,my,k*1.72,LT,{cos:OSCOS.m,pose:OSP.rest,mix:{pose:OSP.mow,k:mow},view:'side',face:-1,t:t*(.4+.6*mow),seed:sd});
       if(o&&o.hand&&o.hand2){const s=Math.sin((t*(.4+.6*mow))*1.5+sd)*mow,bx=mx-k*.9+k*.5*s,by=my-k*.04;g.strokeStyle='rgb(150,120,84)';g.lineWidth=Math.max(px*1.3,k*.05);g.beginPath();g.moveTo(o.hand2[0],o.hand2[1]);g.lineTo(bx,by);g.stroke();
         g.strokeStyle='rgb(196,200,206)';g.lineWidth=Math.max(px*1.3,k*.05);g.beginPath();g.moveTo(bx,by);g.quadraticCurveTo(bx+k*.35,by+k*.06,bx+k*.75,by+k*.02);g.stroke()}}])}
     items.sort((a,b)=>a[0]-b[0]);for(const it of items)it[1]();
