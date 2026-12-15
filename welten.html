@@ -1563,25 +1563,41 @@ const ckLog=(k,id,t0,x)=>{if(!CK.slog||CK.slog.length>=80)return;const b=typeof 
 function ckCaps(){let coarse=false;try{coarse=matchMedia('(pointer:coarse)').matches}catch(e){}const mem=navigator.deviceMemory||8;
   CK.capP=!wide||mem<=2?32e6:coarse||mem<=4?48e6:96e6;CK.small=CK.capP<9e7}
 const ckQ=S=>S.ckq||1;
-/* 1 when the place's resolution factor had to change (the caller plans again). Planned for 85 % of the cap: the rest is for A */
-function ckFit(S){let n=0;for(const id in S.C)for(const P of S.C[id].G||[])n+=P.cw*P.ch;const q0=ckQ(S),n1=n/(q0*q0),T=CK.capP*.85,q=n1>T?clamp(Math.sqrt(T/n1),CK.qmin,1):1;
-  if(Math.abs(q-q0)<.015)return 0;S.ckq=q;return 1}
+/* 1 when the place's resolution factor had to change (the caller plans again). Planned for 85 % of the cap: the rest is for A.
+   15.12.: for one size of the screen the factor only goes down, until the plan fits. It used to be worked out from what the plan would weigh
+   at factor 1, as if every band shrank with it; but bands at CK.cap do not, and which views share a band changes with it, so on a large
+   screen it swung between two values, and every frame of the hold threw the pictures away and began again: 2.5 s of waiting, then a
+   place with one picture of one layer (2560×1440: stations 2, 4 and 11) */
+function ckFit(S){const k=W+'x'+H+'x'+DPR,q0=ckQ(S);if(S.ckqk!==k){S.ckqk=k;if(q0<1){S.ckq=1;return 1}}
+  let n=0;for(const id in S.C)for(const P of S.C[id].G||[])n+=P.cw*P.ch;const T=CK.capP*.85;if(n<=T||q0<=CK.qmin)return 0;
+  S.ckq=Math.max(CK.qmin,q0*.965);return 1}/* in small steps: the first factor that fits is the sharpest */
 const ckIn=(V,R)=>V.x0>=R.x0-1e-6&&V.x1<=R.x1+1e-6&&V.y0>=R.y0-1e-6&&V.y1<=R.y1+1e-6;
-/* A as before: the same key, DPR, the view inside, the zoom within 3 % */
-const ckFits=(P,l,V,key)=>!!P&&P.done&&P.key===key&&P.d===DPR&&ckIn(V,P.R)&&Math.abs(l.s*DPR/P.ps-1)<=.03;
+/* A as before: the same key, DPR, the view inside, the zoom within 3 % (15.12.: of the resolution it was made FOR, P.want, where the cap
+   left it coarser. Compared with what it has, a capped A never served its view: at 1920×1080 every view without a band threw its job away
+   and began it anew in every frame, 12 to 15 ms a frame for ever, and the next press painted the rest in one piece: 0.2 to 0.3 s) */
+const ckFits=(P,l,V,key)=>!!P&&P.done&&P.key===key&&P.d===DPR&&ckIn(V,P.R)&&Math.abs(l.s*DPR/(P.want||P.ps)-1)<=.03;
 /* a band serves a settled view: it covers it, sharp enough and not too much finer */
 const ckBand=(P,l,V,key)=>!!P&&P.done&&P.key===key&&P.d===DPR&&ckIn(V,P.R)&&P.ps>=l.s*DPR*.97&&P.ps<=l.s*DPR*2.2;
 /* the place cannot be seen now (prep: drawn only to start its pictures; S.a: how far it has faded in; the dark of a change of place) */
 const ckHidden=S=>CK.prep||CK.warm||S.a<.03||typeof hopDark==='function'&&hopDark()>.9;
-/* A: the view of layer dp ± 35 % (kept inside PB for d ≤ 1), at the screen's resolution (at most 4.2 million px), as before round 8 */
-function ckJob(S,id,dp,fn,key){const l=S.L(dp),V=S.vis(dp),mx=V.w*.35,my=V.h*.35,R={x0:V.x0-mx,y0:V.y0-my,x1:V.x1+mx,y1:V.y1+my};
+/* A: the view of layer dp ± 35 % (kept inside PB for d ≤ 1), at the screen's resolution. At most 4.2 million px (a large screen up to 9
+   million): where that is too little for the view ± 35 %, the margin shrinks first (to 10 %), then the resolution (15.12.) */
+function ckJob(S,id,dp,fn,key){const l=S.L(dp),V=S.vis(dp),want=l.s*DPR*ckQ(S),n=Math.max(1,V.w*V.h*want*want),cap=CK.small?4.2e6:clamp(n*1.45,4.2e6,9e6),
+    m=clamp((Math.sqrt(cap/n)-1)/2,.1,.35),mx=V.w*m,my=V.h*m,R={x0:V.x0-mx,y0:V.y0-my,x1:V.x1+mx,y1:V.y1+my};
   if(dp<=1){R.x0=Math.max(R.x0,-PB.x);R.x1=Math.min(R.x1,S.w+PB.x);R.y0=Math.max(R.y0,-PB.t);R.y1=Math.min(R.y1,1+PB.b)}
-  R.w=R.x1-R.x0;R.h=R.y1-R.y0;R.px=1/l.s;return ckMk(S,fn,R,Math.min(l.s*DPR*ckQ(S),Math.sqrt(4.2e6/Math.max(1e-6,R.w*R.h))),key,'A')}
+  R.w=R.x1-R.x0;R.h=R.y1-R.y0;R.px=1/l.s;const j=ckMk(S,fn,R,Math.min(want,Math.sqrt(cap/Math.max(1e-6,R.w*R.h))),key,'A');j.want=want;j.e=S.C[id];
+  /* painted whole at once where slices would not pay: the painter is known not to cull (e.slow), or the whole takes less than 25 ms (measured on
+     the layer's bands). Every slice costs some ms whatever its width: the clouds (8 ms whole) took 1.2 s of slices */
+  const D=(j.e&&j.e.G||[]).filter(b=>b.done&&b.cw*b.ch>0);j.one=j.e&&j.e.slow||D.length&&Math.max(...D.map(b=>b.ms))<=25?1:0;return j}
 /* a picture to be painted (its canvas is made when painting begins) */
 function ckMk(S,fn,R,ps,key,kind){const cw=Math.max(2,Math.ceil(R.w*ps)),ch=Math.max(2,Math.ceil(R.h*ps));
   return{S,fn,R,ps,key,d:DPR,kind,c:null,x:null,cw,ch,i:0,w:Math.max(24,Math.ceil(cw/48)),slow:0,done:0,ms:0}}
 /* paint columns of job j for at most ms; ms = Infinity: all of it in one call of fn with V = R, exactly as before round 8 */
-function ckStep(j,ms){if(j.done)return 1;if(!j.c){j.c=cnv(j.cw,j.ch);j.x=j.c.getContext('2d',j.kind==='A'?{willReadFrequently:true}:undefined)}const t0=performance.now(),x=j.x,g0=g,R=j.R;
+/* 15.12.: a painter whose first thin column cost nearly as much as the whole (it draws every tree each call) is painted whole, on a fresh
+   canvas the graphics card may rasterise (the sliced one is kept in main memory, where the rest in one piece took 0.1 to 0.2 s more to
+   rasterise and read back); the layer is remembered (e.slow), so the next job begins that way */
+function ckStep(j,ms){if(j.done)return 1;if(j.slow&&!j.one&&ms!==Infinity){j.one=1;if(j.e)j.e.slow=1;if(j.c)j.c.width=j.c.height=1;j.c=j.x=null;j.i=0}if(j.one)ms=Infinity;
+  if(!j.c){j.c=cnv(j.cw,j.ch);j.x=j.c.getContext('2d',j.kind==='A'&&!j.one?{willReadFrequently:true}:undefined)}const t0=performance.now(),x=j.x,g0=g,R=j.R;
   while(j.i<j.cw){const w=ms===Infinity?j.cw-j.i:Math.min(j.w,j.cw-j.i),ts=performance.now(),all=j.i===0&&w>=j.cw;
     const a=R.x0+j.i/j.ps,b=R.x0+(j.i+w)/j.ps,V=all?R:{x0:Math.max(R.x0,a-CK.m),x1:Math.min(R.x1,b+CK.m),y0:R.y0,y1:R.y1,h:R.h,px:R.px};if(!all)V.w=V.x1-V.x0;
     x.save();x.setTransform(1,0,0,1,0,0);if(!all){x.beginPath();x.rect(j.i,0,w,j.ch);x.clip()}x.setTransform(j.ps,0,0,j.ps,-R.x0*j.ps,-R.y0*j.ps);g=x;
@@ -1591,7 +1607,7 @@ function ckStep(j,ms){if(j.done)return 1;if(!j.c){j.c=cnv(j.cw,j.ch);j.x=j.c.get
     if(ms!==Infinity)x.getImageData(0,0,1,1);const dt=performance.now()-ts;j.i+=w;j.ms+=dt;
     if(ms!==Infinity){/* the next column as wide as fits half the budget; a painter that does not cull (a thin column costs nearly as much as
         the whole) gets the rest in one piece rather than in many slow ones */
-      if(w<j.cw/8&&dt>ms*1.5)j.slow++;j.w=j.slow>=1?j.cw:Math.max(8,Math.min(j.cw,Math.round(w*clamp(ms*.5/Math.max(dt,.05),.5,2))));
+      if(w<j.cw/8&&dt>ms*1.5)j.slow++;j.w=j.slow>=1?j.cw:Math.max(Math.ceil(j.cw/48),Math.min(j.cw,Math.round(w*clamp(ms*.5/Math.max(dt,.05),.5,2))));
       if(performance.now()-t0+dt*.8>ms)break}}
   if(j.i>=j.cw){j.done=1;j.t=NOW;
     /* 13.11.: once the picture exists as an ImageBitmap its canvas is let go (it used to stay: every picture was held twice) */
@@ -1629,6 +1645,8 @@ function cacheDraw(S,id,dp,fn,key){const t0=PROF.on?performance.now():0,l=S.L(dp
     /* in plain view: paint now, in one piece, as before (a job under way for this view is finished instead) */
     let j=e.J&&e.J.key===key&&ckIn(V,e.J.R)?e.J:null;e.J=null;if(!j)j=ckJob(S,id,dp,fn,key);ckStep(j,Infinity);ckFree(e.A!==e.cur?e.A:null);e.A=P=j;CK.sync++;ckLog('sync',id,t0,{a:+S.a.toFixed(2),key:String(key)});if(PROF.on)prA(id+'+',t0)}
   else if(!ok&&rest&&!hid&&!(e.J&&e.J.key===key&&ckFits(Object.assign({},e.J,{done:1}),ln,V,key))){ckFree(e.J);e.J=ckJob(S,id,dp,fn,key)}
+  /* 15.12.: a picture serves the view (again): the job for a view since left is dropped, not painted to its end during the next glide */
+  else if(ok&&e.J&&!hid){ckFree(e.J);e.J=null}
   /* a change of picture fades, unless the key changed (the station's own animation: as before, at once) */
   if(P!==e.cur){if(e.cur&&e.cur.key===key&&e.cur.done&&!hid){if(e.B&&e.B!==P&&e.B!==e.A&&!G.includes(e.B))ckFree(e.B);e.B=e.cur;e.ft=NOW}else e.B=null;e.cur=P}
   e.need=ok&&!e.J?0:1;
@@ -1645,7 +1663,7 @@ function cachePump(S){if(!S)return;S.ckd=1;if(NOW-(CK.fg||0)>1){CK.fg=NOW;cacheF
     const t0=performance.now(),n=Math.max(0,...E.map(e=>(e.G||[]).length));
     for(let k=0;k<n;k++)for(const e of E){const b=(e.G||[])[k];if(b&&!b.done){ckStep(b,Infinity);return}}
     for(const e of E)if(e.J){ckStep(e.J,Infinity);if(e.A&&e.A!==e.cur)ckFree(e.A);e.A=e.J;e.J=null;return}return}
-  const spent=performance.now()-CK.t0,ms=clamp(CK.bud+4-spent,1.5,CK.bud),e=E.find(q=>q.J);
+  const spent=performance.now()-CK.t0,ms=clamp(CK.bud+4-spent,1.5,CK.bud),e=E.find(q=>q.J&&NOW-q.mt>.25);/* only for a view at rest */
   if(e){const j=e.J,tj=performance.now(),dn=ckStep(j,ms);if(performance.now()-tj>20)ckLog('A',Object.keys(S.C).find(k=>S.C[k]===e),tj);if(dn){e.J=null;if(e.A&&e.A!==e.cur&&e.A!==e.B)ckFree(e.A);e.A=j;CK.rp=NOW}return}
   /* the place at rest (every layer at its settled picture for CK.rest s, nothing fading, none painted since): the next band not yet
      made, in story order, in one piece. A paint that cannot be sliced costs one long frame; here nothing glides */
@@ -7116,7 +7134,7 @@ function placeDraw(vis){const S=PL.S,b=beat(),R=PL.FR;if(S.hw!==wide){S.hw=wide;
    during the descent before it shows, and in the hidden part of a change of place. The camera as it will be at the first visible frame */
 function placePrep(){const S=PL.S,R=PL.FR;if(!S||!R)return;S.fr=R;S.safe=R;if(S.F!==R.h)S.F=R.h;S.wide=wide;S.t=NOW-S.t0;S.a=0;S.p=STP;S.beat='fly';
   const o=CK.pc||(CK.pc=cnv(2,2)),x=o.getContext('2d'),g0=g,c=S.cam,c0=c.z;x.setTransform(DPR,0,0,DPR,0,0);g=x;CK.prep=1;c.z*=RM?1:1.18;
-  try{S.LT=S.def.light?S.def.light(S):lt();S.def.draw(S);/* package 2: too heavy for the device: planned again at a lower resolution */for(let i=0;i<2&&ckFit(S);i++)S.def.draw(S);cachePump(S)}catch(e){console.error(e)}finally{g=g0;c.z=c0;CK.prep=0}placeWarm(S,RM?1:1.18)}
+  try{S.LT=S.def.light?S.def.light(S):lt();S.def.draw(S);/* package 2: too heavy for the device: planned again at a lower resolution */for(let i=0;i<18&&ckFit(S);i++)S.def.draw(S);cachePump(S)}catch(e){console.error(e)}finally{g=g0;c.z=c0;CK.prep=0}placeWarm(S,RM?1:1.18)}
 /* once the pictures are made (and while the picture still stands): the place drawn once in full, at the screen's size, into a canvas
    of its own, read back one pixel. The graphics card then has the place's shaders and pictures ready, so the first visible frame does
    not stall (a first frame took 270–420 ms without this) */
@@ -7128,15 +7146,20 @@ function placeWarm(S,zf=1){const k=warmKey();if(!S||S.wk===k||cacheFirst(S))retu
    arrival, exhibits with a fixed cam, home), each with the look aside (a tenth of the free part) and 8 % more, at the zoom of the view.
    Views are grouped (in story order, so the pictures are painted in the order they are needed): a group spans at most 2× in resolution
    and its picture (the union of its views at its finest resolution) stays within CK.cap px; else the view starts a new group */
-CK.reg=(S,dp)=>{if(!S||S.i!==cur||!S.fr||!S.F)return[];const s=STN[cur],h=S.home,fr=S.fr,T=[S.home];
+CK.reg=(S,dp)=>{if(!S||S.i!==cur||!S.fr||!S.F)return[];const s=STN[cur],h=S.home,fr=S.fr,T=[S.home],TX=[];
   for(const b of BEATS){if(b.sc!==S.k)continue;const q=b.q||{};
-    if(b.t==='read'||b.t==='show'){const x=exOf(cur)[b.k];if(x&&x.cam&&typeof x.cam==='object')T.push(x.cam);continue}
+    if(b.t==='read'||b.t==='show'){const x=exOf(cur)[b.k];let c=x&&(x.camB&&wide?x.camB:x.cam);if(typeof c==='function'){try{c=c({v:[],s:{},p:S.p,S,t:0,m:0,user:false})}catch(e){c=null}}
+      /* 15.12.: an exhibit whose camera is a function (station 11's two, 13's two) had no band: its view was painted while one looked at it.
+         (planned after the story's own views, without a picture for the way there and back: while it moves, what covers it serves).
+         camB: on a large screen, the middle of where such a camera wanders with its subject, and how far (R: [x, y], scene units) */
+      if(c&&c.x!=null)(typeof x.cam==='function'?TX:T).push(c);continue}
     try{T.push(q.view==='home'?S.home:typeof q.view==='function'?q.view(S):q.view||(b.sp&&!b.steck?(q.cam||cardCam(S,q)):null)||S.home)}catch(e){}}
-  const V=T.filter(Boolean).map(t=>{const c=scClamp(S,t),sc=S.F*h.z*Math.pow(c.z/h.z,dp),cx=h.x+(c.x-h.x)*dp,cy=h.y+(c.y-h.y)*dp,x0=cx-fr.cx/sc,y0=cy-fr.cy/sc,
-      mx=(.1*fr.w/(S.F*c.z)*dp)+W/sc*.08,my=(.1*fr.h/(S.F*c.z)*dp)+H/sc*.08;return{x0:x0-mx,y0:y0-my,x1:x0+W/sc+mx,y1:y0+H/sc+my,ps:sc*DPR*ckQ(S)}});
+  const vw=t=>{const c=scClamp(S,t),sc=S.F*h.z*Math.pow(c.z/h.z,dp),cx=h.x+(c.x-h.x)*dp,cy=h.y+(c.y-h.y)*dp,x0=cx-fr.cx/sc,y0=cy-fr.cy/sc,
+      mx=(.1*fr.w/(S.F*c.z)*dp)+W/sc*.08,my=(.1*fr.h/(S.F*c.z)*dp)+H/sc*.08;const[rx,ry]=t.R||[0,0];return{x0:x0-mx-rx,y0:y0-my-ry,x1:x0+W/sc+mx+rx,y1:y0+H/sc+my+ry,ps:sc*DPR*ckQ(S)}},V=T.filter(Boolean).map(vw);
   /* the glide from one view to the next passes between them: the union of each two following views, at the coarser one's resolution,
      comes after the second (round 8c: without it a long pan, station 7, found no picture and painted in plain view) */
   for(let i=V.length-1;i>0;i--){const a=V[i-1],b=V[i];if(ckIn(a,b)||ckIn(b,a))continue;V.splice(i+1,0,{x0:Math.min(a.x0,b.x0),y0:Math.min(a.y0,b.y0),x1:Math.max(a.x1,b.x1),y1:Math.max(a.y1,b.y1),ps:Math.min(a.ps,b.ps),path:1})}
+  for(const t of TX)V.push(vw(t));
   /* in story order (home first): a view joins a group if the group then spans at most 2× in resolution and stays within CK.cap at its finest */
   const out=[],cl=v=>dp<=1?{x0:Math.max(v.x0,-PB.x),x1:Math.min(v.x1,S.w+PB.x),y0:Math.max(v.y0,-PB.t),y1:Math.min(v.y1,1+PB.b)}:v;
   for(const v0 of V){const v=Object.assign({},v0,cl(v0));let o=out.find(q=>{const top=Math.max(q.top,v.ps),lo=Math.min(q.lo,v.ps),w=Math.max(q.x1,v.x1)-Math.min(q.x0,v.x0),h=Math.max(q.y1,v.y1)-Math.min(q.y0,v.y0);return top/lo<=2&&w*h*top*top<=CK.cap});
@@ -12803,11 +12826,18 @@ function IWband(a0,a1,dn,df,Y){const P=new Path2D(),st=.6;let first=1;
   for(let az=a0;az<=a1+1e-6;az+=st){const q=IWp(az,Math.max(.4,dn(az)),Y||0);first?P.moveTo(q[0],q[1]):P.lineTo(q[0],q[1]);first=0}
   for(let az=a1;az>=a0-1e-6;az-=st){const q=IWp(az,Math.max(.4,df(az)),Y||0);P.lineTo(q[0],q[1])}P.closePath();return P}
 /* a patch lying flat on the ground at (az, d), r metres across, ragged with n corners */
-function IWblob(az,d,r,R,col,a,n,Y){n=n||7;g.beginPath();for(let i=0;i<n;i++){const an=i/n*TAU,k=r*(.6+.5*R()),q=IWp(az+Math.cos(an)*k/d/RAD,d+Math.sin(an)*k*.9,Y||0);i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1])}g.closePath();g.fillStyle=kuCol(col,a);g.fill()}
+/* 15.12.: the region the ground is being painted for (null while something else is drawn): a thing wholly outside it is skipped, after it
+   has drawn its random numbers, so everything else stays exactly where it was. The ground cost 60 to 85 ms whatever its region */
+let IWV=null;
+const IWout=(x0,y0,x1,y1)=>IWV&&(x1<IWV.x0||x0>IWV.x1||y1<IWV.y0||y0>IWV.y1);
+/* the same for a patch on the ground, rx metres wide to each side, rz metres deep (the ground is seen at a grazing angle: y from its far and near edge) */
+const IWoutG=(az,d,rx,rz,Y)=>{if(!IWV)return false;const x=IWx(az),w=IWs(rx,d)*1.05;if(x+w<IWV.x0||x-w>IWV.x1)return true;const a=IWp(az,d+rz,Y||0)[1],b=IWp(az,Math.max(.15,d-rz),Y||0)[1],h=w*.2;return Math.max(a,b)+h<IWV.y0||Math.min(a,b)-h>IWV.y1};
+function IWblob(az,d,r,R,col,a,n,Y){n=n||7;if(IWoutG(az,d,r*1.1,r,Y)){for(let i=0;i<n;i++)R();return}g.beginPath();for(let i=0;i<n;i++){const an=i/n*TAU,k=r*(.6+.5*R()),q=IWp(az+Math.cos(an)*k/d/RAD,d+Math.sin(an)*k*.9,Y||0);i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1])}g.closePath();g.fillStyle=kuCol(col,a);g.fill()}
 const IWA0=-125,IWA1=125;
 /* the far islands on the horizon: [az, distance m, width m, height m, seed] */
 const IWISL=[[3,3200,600,38,1],[9,4600,1400,52,2],[17,2600,380,30,3],[27,4100,900,46,4],[44,3600,1600,60,5],[58,4800,700,40,6],[71,2900,500,34,7],[86,4300,1300,50,8]];
-function IWground(V,LT){const S=LT.sky,R=rng(1194),L0=IWlev(IWREST),hz=IWHZ;
+function IWground(V,LT){const e=.004;/* a picture's last column reaches up to one px past its region */IWV={x0:V.x0-e,y0:V.y0-e,x1:V.x1+e,y1:V.y1+e};try{IWgroundP(V,LT)}finally{IWV=null}}
+function IWgroundP(V,LT){const S=LT.sky,R=rng(1194),L0=IWlev(IWREST),hz=IWHZ;
   /* 1 · all water to the horizon: the open sea beyond the reef, the lagoon, the channel under the island */
   {const st=[];for(let i=0;i<=30;i++){const u=i/30,y=hz+Math.pow(u,2.2)*(1+PB.b-hz),d=IWEYE/Math.tan(Math.max(1e-5,(y-hz)/IWF));st.push(u,kuCol(rgbS(IWwcol(LT,d,d>800))))}
    g.fillStyle=kuGrad(0,hz,0,1+PB.b,st.flatMap((v,i)=>i%2?[v]:[Math.pow(v,2.2)]));g.fillRect(-1.5,hz-.001,7,1+PB.b-hz+.01)}
@@ -12827,20 +12857,21 @@ function IWground(V,LT){const S=LT.sky,R=rng(1194),L0=IWlev(IWREST),hz=IWHZ;
   for(const[f0,f1,col]of IWBAND){const u0=IWue(IWef(f0)),u1=IWue(IWef(f1));const P=IWband(IWA0,IWA1,a=>u0*IWDL(a),a=>u1*IWDL(a));
     g.fillStyle=kuCol(ltc(col,LT,.62,0),.82);g.fill(P);
     /* a soft seam: the band thins out into the next one in patches */
-    for(let i=0;i<260;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),uu=R()<.5?u0:u1,d=D*uu*(1+(R()-.5)*.35);if(d<1.2)continue;IWblob(az,d,d*(.02+.04*R()),R,ltc(col,LT,.6,0),.55,6)}}
+    const cs=ltc(col,LT,.6,0);for(let i=0;i<260;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),uu=R()<.5?u0:u1,d=D*uu*(1+(R()-.5)*.35);if(d<1.2)continue;IWblob(az,d,d*(.02+.04*R()),R,cs,.55,6)}}
   /* texture: mottled patches of every size, wet hollows that hold a film of water and mirror the sky, ripple marks near the water */
-  for(let i=0;i<4200;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),d=1.1*Math.pow(D*.6/1.1,R()),u=d/D,f=IWwet(IWe(u)),B=IWBAND.find(b=>f>=b[0]&&f<b[1]);
-    const base=B?B[2]:f<.12?'168,146,112':'112,96,78',r=d*(.004+.014*R())+.03,q=IWp(az,d,0),rx=IWs(r,d);g.fillStyle=kuCol(ltc(R()<.5?mixC(base,'20,16,12',.35):mixC(base,'255,236,200',.18),LT,.6,0),.3+.3*R());
-    g.beginPath();g.ellipse(q[0],q[1],rx,rx*IWq(d)*(.7+.6*R()),0,0,TAU);g.fill()}
+  const cm={},cMot=(base,k)=>cm[base+k]||(cm[base+k]=ltc(k?mixC(base,'20,16,12',.35):mixC(base,'255,236,200',.18),LT,.6,0));
+  for(let i=0;i<4200;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),d=1.1*Math.pow(D*.6/1.1,R()),r=d*(.004+.014*R())+.03,k=R()<.5?1:0,al=.3+.3*R(),e=.7+.6*R(),q=IWp(az,d,0),rx=IWs(r,d);if(IWout(q[0]-rx,q[1]-rx,q[0]+rx,q[1]+rx))continue;
+    const u=d/D,f=IWwet(IWe(u)),B=IWBAND.find(b=>f>=b[0]&&f<b[1]),base=B?B[2]:f<.12?'168,146,112':'112,96,78';g.fillStyle=kuCol(cMot(base,k),al);
+    g.beginPath();g.ellipse(q[0],q[1],rx,rx*IWq(d)*e,0,0,TAU);g.fill()}
   /* hollows that hold a film of water: long and ragged along the ripples (parallel to the shore), mirroring the sky, edges soft */
-  for(let i=0;i<170;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az);if(D<9)continue;const d=D*(.22+.68*Math.pow(R(),.7)),r=Math.min(1.4,d*(.008+.02*R())+.08),sk=rgbS(kuMix3(IWwcol(LT,d,0),S.up,.3)),n=18,ph=R()*9,el=1.8+R()*2;
+  for(let i=0;i<170;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az);if(D<9)continue;const d=D*(.22+.68*Math.pow(R(),.7)),r=Math.min(1.4,d*(.008+.02*R())+.08),n=18,ph=R()*9,el=1.8+R()*2;if(IWoutG(az,d,r*1.4*el+.8,r*1.4+.8,0)){R();continue}/* + .8 m: the corners of its soft edge are long points */const sk=rgbS(kuMix3(IWwcol(LT,d,0),S.up,.3));
     g.beginPath();for(let k=0;k<n;k++){const an=k/n*TAU,k2=r*(.7+.6*kuF(an*1.3+ph,i,2)),q=IWp(az+Math.cos(an)*k2*el/d/RAD,d+Math.sin(an)*k2,0);k?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1])}g.closePath();
     g.fillStyle=kuCol(ltc('70,54,40',LT,.4,0),.22);g.lineWidth=IWs(.12,d);g.strokeStyle=kuCol(ltc('70,54,40',LT,.4,0),.18);g.stroke();g.fillStyle=kuCol(sk,.42+.2*R());g.fill()}
   /* the far flat is wet and shines: it mirrors the sky at a grazing view (Fresnel), less and less toward you */
   g.fillStyle=kuGrad(0,hz,0,hz+.11,[0,kuCol(rgbS(S.hor),.8),.35,kuCol(rgbS(S.low),.32),1,kuCol(rgbS(S.low),0)]);g.fillRect(-1.5,hz,7,.12);
   /* ripple marks on the bare mud near the water: thin lines along the edge */
-  for(let i=0;i<900;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),u=lerp(IWue(IWef(.78)),IWue(L0),R()),d=u*D;if(d<2)continue;const L=Math.min(.6+R()*1.4,d*.08),a=IWp(az-L/d/RAD/2,d,0),b=IWp(az+L/d/RAD/2,d,0);
-    g.strokeStyle=kuCol(R()<.5?rgbS(S.up):'60,50,40',.2+.2*R());g.lineWidth=Math.max(V.px*.7,.03/d*IWF);g.beginPath();g.moveTo(a[0],a[1]);g.quadraticCurveTo((a[0]+b[0])/2,(a[1]+b[1])/2-.02/d*IWF,b[0],b[1]);g.stroke()}
+  for(let i=0;i<900;i++){const az=IWA0+R()*(IWA1-IWA0),D=IWDL(az),u=lerp(IWue(IWef(.78)),IWue(L0),R()),d=u*D;if(d<2)continue;const L=Math.min(.6+R()*1.4,d*.08),a=IWp(az-L/d/RAD/2,d,0),b=IWp(az+L/d/RAD/2,d,0),k=R()<.5,al=.2+.2*R();if(IWout(a[0]-.02,a[1]-.02,b[0]+.02,a[1]+.02))continue;
+    g.strokeStyle=kuCol(k?rgbS(S.up):'60,50,40',al);g.lineWidth=Math.max(V.px*.7,.03/d*IWF);g.beginPath();g.moveTo(a[0],a[1]);g.quadraticCurveTo((a[0]+b[0])/2,(a[1]+b[1])/2-.02/d*IWF,b[0],b[1]);g.stroke()}
   g.restore();
   /* the wet line along the water's edge */
   g.strokeStyle=kuCol(rgbS(kuMix3(S.hor,[255,255,255],.3)),.45);g.lineWidth=V.px*1.2;g.beginPath();for(let az=IWA0;az<=IWA1;az+=.6){const q=IWp(az,dw(az),0);az===IWA0?g.moveTo(q[0],q[1]):g.lineTo(q[0],q[1])}g.stroke();
@@ -12856,8 +12887,11 @@ const IWTREES=(()=>{const R=rng(77),a=[];
     if(H>12)a.push({az:az+(R()-.5)*sp*.6,d,H,seed:a.length+3,row});az+=sp}
   return a.sort((p,q)=>q.d-p.d)})();
 const IWpm=Lw=>(az,d,Y)=>[IWx(az),IWHZ+Math.atan2((Y||0)-2*Lw+IWEYE,d)*IWF];
-function IWtree(P,T,LT,mir){const{az,d,H,row}=T,yb=IWbank(az,d),R=rng(T.seed*31+7),far=clamp((d-60)/1600),g1=Math.sqrt(IWG),wb=.003*Math.pow(H,1.5)*g1,lean=(R()-.5)*.6,
-    un=ltc('44,16,18',LT,.1,far),edge=ltc('14,10,12',LT,.25,far),lit=ltc('150,96,80',LT,.95,far),shade=row?.08:.2,bark=ltc('60,50,46',LT,shade,far),barkL=ltc('110,92,80',LT,row?.25:.7,far);
+function IWtree(P,T,LT,mir){const{az,d,H,row}=T,yb=IWbank(az,d);
+  /* each tree draws its random numbers from its own seed: one outside the region is left out whole (its widest plate: 1.5 × (5 + .13 H) × 1.2 m) */
+  {const x=IWx(az),m=IWs((5+H*.13)*1.9+1,d),a=P(az,d,yb-2)[1],b=P(az,d,yb+H+3)[1];if(IWout(x-m,Math.min(a,b)-m,x+m,Math.max(a,b)+m))return}
+  const R=rng(T.seed*31+7),far=clamp((d-60)/1600),g1=Math.sqrt(IWG),wb=.003*Math.pow(H,1.5)*g1,lean=(R()-.5)*.6,
+    un=ltc('44,16,18',LT,.1,far),edge=ltc('14,10,12',LT,.25,far),lit=ltc('150,96,80',LT,.95,far),shade=row?.08:.2,bark=ltc('60,50,46',LT,shade,far),barkL=ltc('110,92,80',LT,row?.25:.7,far),unL=kuCol(mixC(un,'110,46,38',.2)),unM=kuCol(un),unD=kuCol(mixC(un,'8,6,8',.4));
   /* the trunk with its root plates; under the roof it stays in shade, only the edge row catches the sun on its left side */
   const tp=k=>P(az+lean*k/d/RAD,d,yb+H*.93*k),w=k=>IWs(wb*(1-.6*k)*(1+2.2*Math.pow(Math.max(0,.07-k)/.07,2)),d)/2;
   g.beginPath();for(let i=0;i<=10;i++){const k=i/10,q=tp(k);i?g.lineTo(q[0]-w(k),q[1]):g.moveTo(q[0]-w(k),q[1])}for(let i=10;i>=0;i--){const k=i/10,q=tp(k);g.lineTo(q[0]+w(k),q[1])}g.closePath();
@@ -12868,7 +12902,7 @@ function IWtree(P,T,LT,mir){const{az,d,H,row}=T,yb=IWbank(az,d),R=rng(T.seed*31+
       rx=IWs(r,d),el=Math.atan2(Math.abs(Y-1.6),d),sq=Math.max(.04,Math.sin(el)),th=Math.max(rx*sq*.2,IWs(.35,d)),sg=mir?1:-1,nl=2+Math.floor(R()*3),L=[];
     for(let j=0;j<nl;j++){const u=nl===1?0:j/(nl-1)-.5,lr=rx*(.45+.35*R())*(1-Math.abs(u)*.3);L.push([q[0]+u*rx*1.1+(R()-.5)*rx*.15,q[1]+(R()-.5)*rx*sq*.3,lr,lr*sq])}
     g.fillStyle=kuCol(edge);for(const[x,y,a2,b2]of L){g.beginPath();g.ellipse(x,y+sg*th,a2,b2,0,0,TAU);g.fill()}
-    for(const[x,y,a2,b2]of L){g.fillStyle=kuGrad(x-a2,0,x+a2,0,[0,kuCol(mixC(un,'110,46,38',.2)),.5,kuCol(un),1,kuCol(mixC(un,'8,6,8',.4))]);g.beginPath();g.ellipse(x,y,a2*.97,b2,0,0,TAU);g.fill()}
+    for(const[x,y,a2,b2]of L){g.fillStyle=kuGrad(x-a2,0,x+a2,0,[0,unL,.5,unM,1,unD]);g.beginPath();g.ellipse(x,y,a2*.97,b2,0,0,TAU);g.fill()}
     if(!mir&&rx>.003){const[x,y,a2,b2]=L[0];g.strokeStyle=kuCol(lit,row?.25:.5);g.lineWidth=Math.max(th*.35,.0006);g.beginPath();g.ellipse(x,y-th,a2,b2,0,Math.PI*1.08,Math.PI*1.5);g.stroke();
       g.strokeStyle=kuCol(edge,.8);g.lineWidth=Math.max(rx*.01,.0005);g.beginPath();for(const[x2,y2,a3,b3]of L){const m=Math.round(clamp(a3*700,4,26));for(let j=0;j<m;j++){const an=Math.PI*(1+(j+.5)/m),ex=x2+Math.cos(an)*a3,ey=y2-th+Math.sin(an)*b3;if(ey<y2-b3*.2)continue;g.moveTo(ex,ey);g.lineTo(ex,ey+th*(1.5+2.5*kuH(j,T.seed+k)))}}g.stroke()}}}
 function IWisland(V,LT){const S=LT.sky,R=rng(9),L0=IWlev(IWREST);
@@ -12888,13 +12922,13 @@ function IWisland(V,LT){const S=LT.sky,R=rng(9),L0=IWlev(IWREST);
   /* the trees, back rows first; the far ones a little hazed */
   for(const T of IWTREES)IWtree(IWp,T,LT,0);
   /* low dark growth at the forest's foot and wet stones along the shore */
-  for(let i=0;i<900;i++){const az=-125+R()*120.5,D=IWDI(az),d=D+2+R()*6,q=IWp(az,d,IWbank(az,d)),r=IWs(.6+R()*1.6,d);g.fillStyle=kuCol(ltc(R()<.5?'40,18,20':'60,30,26',LT,.2+.5*R(),.05),.9);g.beginPath();g.ellipse(q[0],q[1]-r*.4,r,r*.55,0,0,TAU);g.fill()}
+  for(let i=0;i<900;i++){const az=-125+R()*120.5,D=IWDI(az),d=D+2+R()*6,q=IWp(az,d,IWbank(az,d)),r=IWs(.6+R()*1.6,d),k=R()<.5,li=.2+.5*R();if(IWout(q[0]-r,q[1]-r,q[0]+r,q[1]+r))continue;g.fillStyle=kuCol(ltc(k?'40,18,20':'60,30,26',LT,li,.05),.9);g.beginPath();g.ellipse(q[0],q[1]-r*.4,r,r*.55,0,0,TAU);g.fill()}
   for(let i=0;i<500;i++){const az=-125+R()*121,d=IWDI(az)*(1+R()*.02),r=.3+R()*1.1;IWblob(az,d,r,R,R()<.5?'40,30,28':'96,80,66',.6,6,-2+R()*1.5)}}
 /* the reef under the clear shallows on the right: pale and coloured heads seen through the water, tinted by its depth */
 function IWreefBed(V,LT,L){const R=rng(31);
   for(let i=0;i<420;i++){const az=8+R()*112,dw=IWdw(az,L),d=dw*1.15+Math.pow(R(),1.6)*Math.min(60,dw*10+30);if(d>IWreef(az))continue;
-    const depth=clamp((d-dw)/30,.1,1),col=[['214,196,170'],['176,96,86'],['204,150,70'],['120,140,110'],['150,110,150']][Math.floor(R()*5)][0],w=rgbS(IWwcol(LT,d,0)),c=mixC(ltc(col,LT,.7,0),w,.35+.45*depth);
-    IWblob(az,d,(.2+R()*.6)*(1+d*.02),R,c,.55*(1-depth*.5),7,-.4)}}
+    const depth=clamp((d-dw)/30,.1,1),col=[['214,196,170'],['176,96,86'],['204,150,70'],['120,140,110'],['150,110,150']][Math.floor(R()*5)][0],r=(.2+R()*.6)*(1+d*.02);if(IWoutG(az,d,r*1.1,r,-.4)){for(let k=0;k<7;k++)R();continue}const w=rgbS(IWwcol(LT,d,0)),c=mixC(ltc(col,LT,.7,0),w,.35+.45*depth);
+    IWblob(az,d,r,R,c,.55*(1-depth*.5),7,-.4)}}
 
 /* ---------- the place · what moves ----------
    The herd: twelve walkers, 1.2–1.8 m long, three near you, five in the middle of the flat, four far out at the water. Each grazes for a
@@ -13123,7 +13157,7 @@ const IWsp=(az,d,Y)=>IWp(az,d,Y),IWNOW=()=>IWlux(IWSALT);
 /* a step's view for the two sizes; a step's hook that sets where the water is going (default: at rest) */
 const IWv=(D,N)=>()=>Object.assign({},wide?D:N),
 /* where the near walkers of the herd are now (they wander a few metres): their middle, or the nearest one (one=1), in scene units */
-  IWnear=(S,one)=>{const H=S&&S.p&&S.p.iwH;if(!H)return[1.75,.86];const Q=[0,1,2,11,12].map(i=>{const s=H[i],d=Math.hypot(s.X,s.Z);return[...IWp(Math.atan2(s.X,s.Z)/RAD,d,.3),d]});
+  IWnear=(S,one)=>{const H=S&&S.p&&S.p.iwH||IWHD.map(m=>({X:m.X0,Z:m.Z0})),Q=[0,1,2,11,12].map(i=>{const s=H[i],d=Math.hypot(s.X,s.Z);return[...IWp(Math.atan2(s.X,s.Z)/RAD,d,.3),d]});
     if(one){Q.sort((a,b)=>a[2]-b[2]);return Q[0]}return[Q.reduce((a,q)=>a+q[0],0)/Q.length,Q.reduce((a,q)=>a+q[1],0)/Q.length]},IWrest=L=>S=>{S.p.iwLT=L==null?IWlev(IWREST):L};
 station({n:11,name:__t('Die Inselwelt'),place:__t('eine Welt wie Kepler-442 b'),body:{base:'insel',name:__t('Die Inselwelt'),r:IWRE*6371,lv:'vorstellung',lvT:__t('Vorstellung · Stern, Licht: gemessen'),
    auf:__t('Größe und Licht von Kepler-442 b gemessen; Meere und Inseln gedacht'),lc:'255,221,186',seed:442,ocean:.86,land:'58,30,26',land2:'92,52,40',sea:'30,78,122',ice:'236,240,246',caps:.08,cloud:.35,cloudC:'246,244,240',atm:'150,180,230',atmD:.6,relief:.15,spin:1},
@@ -13174,6 +13208,8 @@ station({n:11,name:__t('Die Inselwelt'),place:__t('eine Welt wie Kepler-442 b'),
     {id:'riff',x:IWsp(21,8.5,.6)[0],y:IWsp(21,8.5,.6)[1],r:.05,life:1,name:__t('Riff'),lv:'vorstellung',auf:__t('die Korallenriffe und Fischschwärme der Erde')}]}],
  ex:[{tab:__t('Läufer bauen'),at:'place:watt',lv:'gerechnet',lvT:[__t('Beine, Takt: gerechnet'),__t('das Tier: Vorstellung')],auf:__t('Skalengesetzen der Biologie'),
    cam:E=>{const q=IWnear(E&&E.S,1);return wide?{x:q[0],y:q[1]-.03,z:2.6}:{x:q[0],y:q[1],z:2.8}},
+   /* where it goes while the nearest walker wanders (measured: x 1.45–2.1, y .80–1.0): one picture is made ahead for all of it */
+   camB:{x:1.79,y:.9,z:2.6,R:[.25,.06]},
    text:__t('Warum dicker? Je stärker eine Welt zieht, desto mehr muss ein Bein tragen. Diese hier zieht 1,1-mal so stark wie die Erde, wenn man ihr zwei Erdmassen gibt; gemessen ist ihre Masse nicht. Bei stärkerer Schwerkraft werden die Beine dicker und kürzer, der Körper liegt tiefer, die Schritte werden schneller. <b>Gleich wächst die Schwerkraft auf das Doppelte.</b>'),
    see:__t('Dreh an der Schwerkraft.'),
    ctl:[['range',.4,2.5,.01,IWG,__t('Schwerkraft'),v=>f2x.format(v)+__t(' g'),[IWG,2,7,1]]],
