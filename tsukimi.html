@@ -110,8 +110,8 @@ sup{font-size:.62em;line-height:0;vertical-align:.62em;letter-spacing:0}
 #panel>*{display:none}
 #panel>.act{display:flex}
 .ph-fly>#p-head,.ph-arr>#p-head,.ph-read>#rd,.ph-show>#ex{display:flex}
-.ph-fly>#bar,.ph-arr>#bar,.ph-read>#bar{display:block}
-#panel.ph-arr>.row,#panel.ph-read>.row,#panel.ph-show>.row{display:flex}
+.ph-arr>#bar,.ph-read>#bar{display:block}
+#panel.ph-fly>.row,#panel.ph-arr>.row,#panel.ph-read>.row,#panel.ph-show>.row{display:flex}
 .act{align-items:center;gap:.7rem;min-height:22px}
 .act::after{content:"";flex:1;height:1px;background:var(--line);order:2}
 #p-act{color:var(--lamp)}
@@ -189,7 +189,11 @@ input[type=range]:focus-visible{outline:1px solid var(--lamp);outline-offset:2px
 .row{align-items:center;gap:.6rem;flex:none}
 .row .grow{flex:1;min-width:0}
 #s-prev{flex:none}
-#s-next{padding:.7rem 1.25rem;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#s-next{position:relative;isolation:isolate;touch-action:manipulation;padding:.7rem 1.25rem;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* while something plays by itself (src/f1-warten.js): grey, filling slowly; two presses skip */
+#s-next.wait,#s-next.wait:hover,#s-next.wait:focus-visible{color:var(--ink-faint);background:var(--well);border-color:var(--line);cursor:default}
+#s-next.wait::before{content:"";position:absolute;z-index:-1;inset:0;background:rgba(236,232,223,.13);transform-origin:0 50%;transform:scaleX(var(--w,0))}
+#s-next.tell,#s-next.wait.tell{color:var(--ink);border-color:rgba(236,232,223,.4);text-transform:none;letter-spacing:.02em}
 
 /* powers-of-ten ruler */
 #ruler{filter:drop-shadow(0 0 1.5px rgba(2,3,8,.85)) drop-shadow(0 0 5px rgba(2,3,8,.45));position:fixed;z-index:5;height:56px;left:calc(var(--col) + 96px);right:max(34px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));opacity:0;pointer-events:none;transition:opacity .8s;touch-action:none;cursor:ew-resize}
@@ -2101,7 +2105,7 @@ const words=h=>h.replace(/<[^>]+>/g,'').trim().split(/\s+/).length,idx=i=>String
 function leaveEx(){if(EX.ex&&EX.ex.leave)EX.ex.leave(EX);EX.ex=null}
 /* the column shows one beat at a time; `dur` is the time after which it moves on by itself (0: it waits) */
 function setPhase(p,dur){phase=p;phE=0;phDur=dur||0;const c=el.panel.classList;if(!p){c.remove('on');return}
-  c.remove('ph-fly','ph-arr','ph-read','ph-show','swap','tight','scroll');BAR.style.setProperty('--p',0);BAR.style.visibility=phDur||p==='fly'?'':'hidden';void el.panel.offsetWidth;c.add('ph-'+p,'on','swap');el.panel.scrollTop=0;navLabels();fit()}
+  c.remove('ph-fly','ph-arr','ph-read','ph-show','swap','tight','scroll');BAR.style.setProperty('--p',0);BAR.style.visibility=phDur?'':'hidden';void el.panel.offsetWidth;c.add('ph-'+p,'on','swap');el.panel.scrollTop=0;navLabels();fit()}
 /* how far the column's content reaches past its window. Added up by hand: children still rising in would count as overflow in scrollHeight */
 function over(){const p=el.panel,cs=getComputedStyle(p);let h=parseFloat(cs.paddingTop)+parseFloat(cs.paddingBottom),n=0;
   for(const c of p.children){const r=c.getBoundingClientRect().height;if(r){h+=r;n++}}
@@ -2110,8 +2114,8 @@ function over(){const p=el.panel,cs=getComputedStyle(p);let h=parseFloat(cs.padd
 function fit(reset){const c=el.panel.classList;if(reset)c.remove('tight','scroll');if(c.contains('scroll'))return;
   if(!c.contains('tight')){if(over()<=1.5)return;c.add('tight')}if(over()>1.5)c.add('scroll')}
 function navLabels(){const A=acts(),n=(A[cur].ex||[]).length,nx=$('s-next'),pv=$('s-prev'),L=LEG[act][cur];
-  nx.textContent=phase==='arr'?__t('Weiter'):phase==='read'?__t('Zeigen'):EX.i<n-1?__t('Weiter'):cur<A.length-1?(L&&L.b||__t('Weiter: ')+A[cur+1].name):act?__t('Zurück ins Dorf'):__t('Und jetzt: die Zeit');
-  pv.textContent=phase==='show'?'‹ Text':__t('Zurück');pv.setAttribute('aria-label',phase==='show'?__t('Zurück zum Text'):__t('Zurück'));pv.hidden=phase!=='show'&&!act&&cur===0&&EX.i<=0}
+  nx.textContent=phase==='arr'||phase==='fly'?__t('Weiter'):phase==='read'?__t('Zeigen'):EX.i<n-1?__t('Weiter'):cur<A.length-1?(L&&L.b||__t('Weiter: ')+A[cur+1].name):act?__t('Zurück ins Dorf'):__t('Und jetzt: die Zeit');
+  pv.textContent=phase==='show'?'‹ Text':__t('Zurück');pv.setAttribute('aria-label',phase==='show'?__t('Zurück zum Text'):__t('Zurück'));pv.hidden=phase==='fly'||phase!=='show'&&!act&&cur===0&&EX.i<=0}
 /* one dot per exhibit of this stop */
 function dots(i){const ex=acts()[cur].ex||[],d=$('p-idx');d.textContent='';if(ex.length<2)return;
   ex.forEach((e,k)=>{const b=document.createElement('button');b.type='button';b.className='dot';b.title=e.tab;b.setAttribute('aria-label',e.tab);if(k===i)b.setAttribute('aria-current','true');
@@ -2164,9 +2168,9 @@ function goStop(i){
   el.hint.classList.remove('on');leaveEx();UZT=1;
   const dz=act?0:Math.abs(Math.log10(ST[i].R/ST[cur].R));
   const dur=act?(TS[Math.max(i,cur)].dur||6)*(Math.abs(i-cur)>1?1.3:1)+1.5:clamp(4.6+.8*dz,5.5,11);
-  showLeg(cur,i);anim={from:view,to:i,start:NOW,dur};travelSound(act,cur,i,dur);musicFor(act,i)}
+  anim={from:view,to:i,start:NOW,w0:NOW,dur};showLeg(cur,i);travelSound(act,cur,i,dur);musicFor(act,i)}
 /* impatient: the rest of a flight in under a second */
-function hurry(){if(anim&&!anim.fast&&anim.dur-(NOW-anim.start)>.9)anim={from:view,to:anim.to,start:NOW,dur:.8,fast:1}}
+function hurry(){if(anim&&!anim.fast&&anim.dur-(NOW-anim.start)>.9)anim={from:view,to:anim.to,start:NOW,w0:anim.w0,dur:.8,fast:1}}
 function next(){if(mode!=='space'&&mode!=='time')return;if(anim&&!scrub){hurry();return}if(busy())return;const n=(acts()[cur].ex||[]).length;
   if(phase==='arr')openEx(0,true);else if(phase==='read')startShow(true);else if(phase==='show'){if(EX.i<n-1)openEx(EX.i+1,true);else goStop(cur+1)}}
 function prev(){if(busy()||(mode!=='space'&&mode!=='time'))return;
@@ -2203,7 +2207,7 @@ let drag=null,pinch=null;
 function ptrCur(){if(busy()||(mode!=='space'&&mode!=='time'))return'';const e=EX.ex;if(drag&&drag.mv>=4&&((e&&e.drag)||(!act&&cur<3)))return'grabbing';
   return(e&&e.drag)||(!act&&cur<3)?'grab':e&&e.tap?'pointer':''}const PTS=new Map(),span=()=>{const p=[...PTS.values()];return Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1])||1};
 cv.addEventListener('pointerdown',ev=>{PTS.set(ev.pointerId,[ev.clientX,ev.clientY]);if(mode!=='space'&&mode!=='time')return;
-  if(anim&&!scrub){hurry();return}if(busy())return;
+  if(anim&&!scrub){press(tapHow(ev),ev);return}if(busy())return;
   if(PTS.size===2){pinch={d:span(),z:UZT};drag=null;return}
   drag={x:ev.clientX,y:ev.clientY,x0:ev.clientX,y0:ev.clientY,mv:0};try{cv.setPointerCapture(ev.pointerId)}catch(e){}});
 cv.addEventListener('pointermove',ev=>{if(PTS.has(ev.pointerId))PTS.set(ev.pointerId,[ev.clientX,ev.clientY]);
@@ -2213,7 +2217,7 @@ cv.addEventListener('pointermove',ev=>{if(PTS.has(ev.pointerId))PTS.set(ev.point
   if(!act&&cur<3){const s=SPN[cur],k=1/Math.max(60,EX.r||RO);s.y+=dx*k;s.x=clamp(s.x+dy*k,-1.2,1.2);s.vy=dx*k/Math.max(DT,.008)*.6;s.vx=dy*k/Math.max(DT,.008)*.6}});
 /* a plain tap on the scene: the exhibit's own business if it has any, otherwise "go on" while a text is waiting */
 const endDrag=ev=>{PTS.delete(ev.pointerId);if(pinch){if(PTS.size<2)pinch=null;drag=null;return}
-  const d=drag;drag=null;if(d&&d.mv<6&&ev.type==='pointerup'&&!busy()){const e=EX.ex;if(e&&e.tap){EX.user=true;e.tap(EX,ev.clientX,ev.clientY)}else if(phase==='arr'||phase==='read')next()}};
+  const d=drag;drag=null;if(d&&d.mv<6&&ev.type==='pointerup'&&!busy()){const e=EX.ex;if(e&&e.tap){EX.user=true;e.tap(EX,ev.clientX,ev.clientY)}else if(phase==='arr'||phase==='read')press(tapHow(ev),ev)}};
 cv.addEventListener('pointerup',endDrag);cv.addEventListener('pointercancel',endDrag);
 /* the wheel zooms the camera. It never changes the stop. (A text too long for the window scrolls instead.) */
 function zoomBy(f){UZT=clamp(UZT*f,ZMIN,ZMAX);el.hint.classList.remove('on')}
@@ -2223,11 +2227,11 @@ window.addEventListener('wheel',ev=>{if(mode!=='space'&&mode!=='time')return;con
 /* keys: space and the arrows move through the journey. A control reached with Tab keeps its own keys (space on a button, arrows on a slider);
    a held key does not race through several beats */
 window.addEventListener('keydown',ev=>{if(ev.metaKey||ev.ctrlKey||ev.altKey)return;const t=ev.target,tag=t&&t.tagName,on=mode==='space'||mode==='time';
-  if(ev.key==='ArrowRight'&&tag!=='INPUT'||ev.key==='PageDown'||(ev.key===' '&&tag!=='BUTTON')){if(on){ev.preventDefault();if(!ev.repeat)next()}}
+  if(ev.key==='ArrowRight'&&tag!=='INPUT'||ev.key==='PageDown'||(ev.key===' '&&tag!=='BUTTON')){if(on){ev.preventDefault();if(!ev.repeat)press('key',ev)}}
   else if(ev.key==='ArrowLeft'&&tag!=='INPUT'||ev.key==='PageUp'){if(on){ev.preventDefault();if(!ev.repeat)prev()}}
   else if(on&&!busy()&&(ev.key==='+'||ev.key==='='))zoomBy(1.3);else if(on&&!busy()&&ev.key==='-')zoomBy(1/1.3);else if(on&&ev.key==='0')UZT=1;
   else if(ev.key==='m'||ev.key==='M')el.snd.click()});
-$('s-next').addEventListener('click',next);$('s-prev').addEventListener('click',prev);
+$('s-next').addEventListener('click',ev=>press(tapHow(ev),ev));$('s-prev').addEventListener('click',prev);
 
 /* ---------- acts and transitions ---------- */
 function hud(t,zr){el.hud.style.opacity=(smooth(T.zoom0+.5,T.zoom0+3,t)*(1-smooth(T.zoom1-3.5,T.zoom1-1.5,t))).toFixed(3);
@@ -2312,6 +2316,7 @@ function step(ts){
       else frameAct()}
     else if(mode==='warp'){g.clearRect(0,0,W,H);const p=clamp((NOW-warp.t0)/warp.dur);if(glBegin()){drawRewind(p);ptFlush()}clockTick(rewindTau(p));if(p>=1)enterTime(0)}
     else if(mode==='coda')codaStep();
+    waitTick();
   }catch(err){if(!step.err){step.err=1;console.error('frame',err&&err.stack||err);if(window.__oops)window.__oops(err&&err.message||err)}}}
 function frame(ts){step(ts);requestAnimationFrame(frame)}
 /* phones: where the body sits depends on how tall the text sheet is. While a picture runs (show) the sheet may reach up to --cap, so the body sits high and
@@ -2329,7 +2334,7 @@ function resize(){DPR=Math.min(window.devicePixelRatio||1,2);W=window.innerWidth
   else{const top=98,sh=clamp(.44*H,250,400),ro=Math.max(46,Math.min(.31*W,(H-sh-top-12)*.34));ox=W*.5;DIR=[-.64,.77];STG.s={ro,oy:top+ro};RO=ro;oy=top+ro;STG.last='';
     el.panel.style.setProperty('--cap',Math.round(Math.max(H-oy-1.2*ro-56,H*.42))+'px')}
   if(phase)fit(true);glResize()}
-function begin(){placeForget();el.intro.classList.remove('dim');el.intro.classList.add('dark');journeyUI();el.coda.classList.remove('on');glc.style.visibility='';cv.style.opacity=1;startAudio(.75);
+function begin(){placeForget();WT.done.clear();el.intro.classList.remove('dim');el.intro.classList.add('dark');journeyUI();el.coda.classList.remove('on');glc.style.visibility='';cv.style.opacity=1;startAudio(.75);
   setPhase('');showChrome(false);anim=null;warp=null;xfade=null;EX.ex=null;act=0;CZ=1;CX=CY=hideM=0;UZ=UZT=AZ=ZS=1;
   setTimeout(()=>{mode='cine';frozen=null;t0=performance.now()/1000+TOFF;el.intro.classList.add('gone');$('snd-open').hidden=false;sndText()},700)}
 /* ---------- picking the journey up where it was left ----------
@@ -2364,6 +2369,51 @@ function toHub(){if(leaving)return;leaving=1;const I=el.intro,a=document.activeE
   try{SND.open.animate([{opacity:1},{opacity:0}],{duration:500,fill:'forwards'})}catch(e){}
   I.inert=true;I.classList.remove('dark');I.classList.add('dim','gone');void I.offsetWidth;I.classList.remove('gone');
   setTimeout(go,HOME*1000+100)}
+
+/* ===== f1-warten.js ===== */
+/* ---------- the next button waits while something plays by itself (Version 85; the user's wish of 2026-12-16) ----------
+   While a flight, a slider that runs by itself or the action of an exhibit plays, "Weiter" is grey and fills slowly: that is how far it is.
+   One press (the button, a key, a tap on the picture) then only says how to skip; two presses within WT.two ms skip. What does not end by
+   itself never makes it wait, nor does a text: PLAY (f2-dauer.js) says how many seconds each exhibit acts. One that has played once does
+   not wait again, and one whose controls the viewer has taken over is free at once. (The four travel pieces share another fork of this file.) */
+const WT={on:false,p:-1,t:-1e9,tm:0,tell:0,two:520,done:new Set()};
+const waitKey=()=>act+':'+cur+':'+EX.i;
+/* how long the open exhibit acts, in seconds from its start */
+function playOf(){let s=PLAY[waitKey()]||0;EX.auto.forEach(a=>{if(a)s=Math.max(s,(a[3]||.6)+a[2])});return s}
+/* what plays by itself now: [from, to] in NOW seconds, or null. (The opening, the rewind and the way home have no button and cannot be skipped) */
+function waitSpan(){if(mode!=='space'&&mode!=='time'||scrub||!phase)return null;if(anim)return[anim.w0!=null?anim.w0:anim.start,anim.start+anim.dur];
+  if(phase==='show'&&EX.ex&&!EX.user&&!WT.done.has(waitKey())){const s=playOf();if(s&&EX.t0+s>NOW)return[EX.t0,EX.t0+s]}return null}
+const waits=()=>!!waitSpan();
+const tapHow=ev=>ev.detail===0&&ev.type==='click'?'key':ev.pointerType==='mouse'?'mouse':ev.pointerType==='touch'||document.body.classList.contains('touch')||matchMedia('(hover:none)').matches?'touch':'mouse';
+const waitTell=how=>how==='key'?(LANG?'Press twice to skip':'Zweimal drücken zum Überspringen'):
+  how==='touch'?(LANG?'Double-tap to skip':'Doppelt tippen zum Überspringen'):
+  LANG?'Double-click to skip':'Doppelklick zum Überspringen';
+/* every press that means "go on" comes here. Two presses are judged by when they were made (the event's own time stamp), not by when a busy
+   page gets round to them; a double click the system itself calls one (detail 2, its speed is the viewer's setting) counts too */
+function press(how,ev){if(!waits()){WT.t=-1e9;tellOff();next();return}
+  const t=ev&&ev.timeStamp||performance.now();clearTimeout(WT.tm);if(t-WT.t<WT.two||ev&&ev.detail===2&&WT.t>0){WT.t=-1e9;tellOff();skip();return}
+  WT.t=t;WT.tm=setTimeout(()=>{if(waits())tellOn(how||'mouse')},WT.tell?0:300)}
+/* the rest of a flight in under a second, or on from an exhibit */
+function skip(){if(!anim)WT.done.add(waitKey());next()}
+/* how to skip: on the button */
+function tellOn(how){const nx=$('s-next');WT.tell=1;clearTimeout(WT.to);nx.textContent=waitTell(how);nx.classList.add('tell');WT.to=setTimeout(tellOff,2200)}
+function tellOff(){clearTimeout(WT.tm);clearTimeout(WT.to);if(!WT.tell)return;WT.tell=0;$('s-next').classList.remove('tell');if(phase)navLabels()}
+/* once a frame: the look of the button */
+function waitTick(){const s=waitSpan(),on=!!s,nx=$('s-next');
+  if(on!==WT.on){WT.on=on;WT.p=-1;nx.classList.toggle('wait',on);nx.setAttribute('aria-disabled',on?'true':'false');if(on)nx.title=waitTell('mouse');else nx.removeAttribute('title');
+    if(!on){tellOff();if(phase==='show'&&!anim)WT.done.add(waitKey())}}
+  if(on){const p=Math.round(clamp((NOW-s[0])/Math.max(.1,s[1]-s[0]))*200)/200;if(p!==WT.p){WT.p=p;nx.style.setProperty('--w',p)}}}
+
+/* ===== f2-dauer.js ===== */
+/* ---------- how many seconds each step acts by itself (Version 85) ----------
+   Measured, not guessed: werkzeug/nacht/w8 (spiel.mjs films every step for a minute with the simulated clock, tabelle.py takes the first
+   connected action, that is the movement above what still moves in the last 25 s; HAND in tabelle.py lists the few values read in the
+   source instead: of a demonstration that repeats, the first round). The camera's way to the step counts. Sliders that run by themselves are
+   added by the engine (f1-warten.js). 'act:stop:exhibit': seconds.
+   After a change to a step's action: measure that station again, or set its number here by hand. */
+const PLAY={'0:0:0':3.2,'0:0:1':4.9,'0:0:2':11.5,'0:1:0':5.4,'0:1:1':9,'0:1:2':2.9,'0:2:0':8.4,'0:2:1':2,'0:4:0':9,'0:5:0':3.2,
+ '0:5:1':3,'0:5:2':9.2,'0:6:0':26.4,'0:7:0':2,'0:7:1':8.9,'1:0:0':16.9,'1:0:1':2,'1:0:2':2,'1:1:0':1.5,'1:1:1':1.5,
+ '1:2:0':1.5,'1:3:0':29.7,'1:4:1':14.4,'1:5:0':24,'1:5:1':18.5,'1:6:0':25.9,'1:6:1':1.7,'1:7:0':10.9,'1:8:0':15.4,'1:10:0':1.9};
 
 /* ===== g-audio.js ===== */
 /* ---------- sound: a composed score (see music/), and effects synthesised here, the bell crickets of the opening among them ---------- */
@@ -2643,6 +2693,7 @@ window.__dbg={
   view:v=>{anim=null;view=v;setPhase('')},
   run:(sec=1,fps=30)=>{const n=Math.round(sec*fps);for(let i=0;i<n;i++){TOFF+=1/fps;step(performance.now())}return __dbg.st()},
   st:()=>({mode,act,cur,phase,view:+view.toFixed(3),ex:EX.i,on:!!EX.ex,zoom:+ZS.toFixed(3),v:EX.v.slice(),GQ,GW,GH,W,H,glOK,GLERR,err:step.err||0,leaving}),
+  wait:()=>{const s=waitSpan();return{on:waits(),left:s?+(s[1]-NOW).toFixed(2):0,key:waitKey(),play:playOf(),grey:$('s-next').classList.contains('wait'),tell:WT.tell,text:$('s-next').textContent}},
   warp:()=>toTime(),coda:()=>startCoda(),begin,hub:()=>toHub(),hubHome,
   snd:()=>({ac:ac?ac.state:null,old:audioOff.ctx?audioOff.ctx.state:null,mus:MUS.name,playing:!!MUS.src,timer:!!MUS.timer}),
   place:()=>{try{return localStorage.getItem(PLACE)}catch(e){return 'x'}},mg:()=>({ready:MG.ready,jobs:jobs.length})};

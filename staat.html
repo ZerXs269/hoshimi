@@ -114,7 +114,7 @@ sup{font-size:.62em;line-height:0;vertical-align:.62em;letter-spacing:0}
 #panel.ph-step #card{border:0;background:none;padding:0}#panel.ph-step #cd-x,#panel.ph-step #lk-h,#panel.ph-step #lk-n,#panel.ph-step #lk-c{display:none}
 #panel.ph-step #cd-p .sx{display:block;margin-bottom:.6rem}
 .ph-arr>#wb{display:inline-flex}
-#panel.ph-fly.landed>.row,#panel.ph-arr>.row,#panel.ph-intro>.row,#panel.ph-look>.row,#panel.ph-step>.row,#panel.ph-read>.row,#panel.ph-show>.row{display:flex}
+#panel.ph-fly>.row,#panel.ph-arr>.row,#panel.ph-intro>.row,#panel.ph-look>.row,#panel.ph-step>.row,#panel.ph-read>.row,#panel.ph-show>.row{display:flex}
 .act{align-items:center;gap:.7rem;min-height:22px}
 .act::after{content:"";flex:1;height:1px;background:var(--line);order:2}
 #p-act{color:var(--lamp)}
@@ -209,7 +209,14 @@ a.btn{display:inline-block;text-decoration:none;margin:.85rem 0 .5rem}
 .row{align-items:center;gap:.6rem;flex:none}
 .row .grow{flex:1;min-width:0}
 #s-prev{flex:none}
-#s-next{padding:.7rem 1.25rem;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#s-next{position:relative;isolation:isolate;touch-action:manipulation;padding:.7rem 1.25rem;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* while something plays by itself (src/f1-warten.js): grey, filling slowly; two presses skip */
+#s-next.wait,#s-next.wait:hover,#s-next.wait:focus-visible{color:var(--ink-faint);background:var(--well);border-color:var(--line);cursor:default}
+#s-next.wait::before{content:"";position:absolute;z-index:-1;inset:0;background:rgba(236,232,223,.13);transform-origin:0 50%;transform:scaleX(var(--w,0))}
+#s-next.tell,#s-next.wait.tell{color:var(--ink);border-color:rgba(236,232,223,.4);text-transform:none;letter-spacing:.02em}
+#skp{position:fixed;z-index:8;left:50%;bottom:calc(30px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);padding:.55rem 1rem;border-radius:999px;background:var(--glass);border:1px solid var(--line);
+  font-family:var(--utility);font-size:.78rem;letter-spacing:.02em;color:var(--ink);white-space:nowrap;opacity:0;transition:opacity .35s;pointer-events:none}
+#skp.on{opacity:1}
 
 /* powers-of-ten ruler */
 #ruler{position:fixed;z-index:5;height:56px;left:calc(var(--col) + 96px);right:max(34px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));opacity:0;pointer-events:none;transition:opacity .8s;touch-action:none;cursor:ew-resize}
@@ -370,6 +377,7 @@ body.mouse #hint .h-m{display:inline}body.mouse #hint .h-t,body.mouse #hint .h-p
 
 <nav id="ruler" aria-label="Zeitleiste der Stationen"><div id="r-ticks"></div><div id="r-dots"></div><div id="r-cur"><span id="r-val"></span></div><span id="r-cap" class="mono"></span></nav>
 <div id="tip" hidden><h3 id="tip-t"></h3><p id="tip-d"></p></div>
+<div id="skp" role="status"></div>
 <span id="hint" class="mono"><span class="h-m" data-en="Space bar: next · Mouse wheel: zoom">Leertaste: weiter · Mausrad: zoomen</span><span class="h-t" data-en="Tap: next · Two fingers: zoom">Tippen: weiter · zwei Finger: zoomen</span><span class="h-pm" data-en="Space bar: next · Drag: look around · Mouse wheel: zoom">Leertaste: weiter · Ziehen: umsehen · Mausrad: zoomen</span><span class="h-pt" data-en="Drag: look around · Two fingers: zoom">Ziehen: umsehen · zwei Finger: zoomen</span></span>
 
 <aside id="panel">
@@ -3663,7 +3671,7 @@ const exOf=i=>(STN[i]&&STN[i].ex)||[];
 function nextName(){const N=STN[cur+1];if(!N)return __t('Zum Schluss');const L=N.leg||{};return L.go||(!N.scenes&&L.b)||__t('Weiter: ')+N.name}
 function downName(i){const N=STN[i],L=N&&N.leg||{};return N.scenes&&L.b||__t('Hinunter nach ')+N.place}
 function navLabels(){const nx=$('s-next'),pv=$('s-prev'),b=beat(),nb=BEATS[BI+1];
-  nx.textContent=phase==='fly'?(HOV?downName(HOV.to):''):!nb?nextName():b.t==='read'?__t('Zeigen'):nb.t==='intro'?__t('Nach ')+STN[cur].scenes[nb.sc].name:__t('Weiter');
+  nx.textContent=phase==='fly'?(HOV?downName(HOV.to):anim&&anim.leg?downName(anim.to):__t('Weiter')):!nb?nextName():b.t==='read'?__t('Zeigen'):nb.t==='intro'?__t('Nach ')+STN[cur].scenes[nb.sc].name:__t('Weiter');
   pv.textContent=phase==='show'&&!b.one?__t('‹ Text'):__t('Zurück');pv.setAttribute('aria-label',phase==='show'&&!b.one?__t('Zurück zum Text'):__t('Zurück'));pv.hidden=phase==='fly'?!HOV||HOV.from<0:cur===0&&BI===0}
 /* one dot per exhibit of this station */
 function dots(i){const ex=exOf(cur),d=$('p-idx');d.textContent='';/* a story: no jumping between exhibits */return;
@@ -3892,7 +3900,7 @@ const inPlace=()=>!!PL.S&&PL.a>.5&&!PL.hop;
 /* ---------- flights: the globe turns along the great circle from where it looks now to the next place, the year runs ----------
    delay: seconds to wait first (the view rises out of the place meanwhile) */
 function flight(from,to,dur,back,delay=0){const s=STN[to],T=stView(s),leg=from<0||to===from+1,A=G.c.slice(),B=vOf(T.lat,T.lon),ang=Math.acos(clamp(dot3(A,B),-1,1));
-  anim={from,to,v0:view,v1:to,start:NOW+delay,dur,c0:A,c1:B,rc0:A,rc1:B,ry0:YEAR,z0:G.z,z1:T.z*(leg?HOVZ:1),dx0:G.dx,dy0:G.dy,r0:G.roll,dip:clamp(.1+ang/Math.PI*.9,.1,.6),y0:YEAR,y1:yearOf(s),pp0:0,leg,back,evs:new Set(),snd:0};
+  anim={from,to,v0:view,v1:to,start:NOW+delay,w0:NOW,dur,c0:A,c1:B,rc0:A,rc1:B,ry0:YEAR,z0:G.z,z1:T.z*(leg?HOVZ:1),dx0:G.dx,dy0:G.dy,r0:G.roll,dip:clamp(.1+ang/Math.PI*.9,.1,.6),y0:YEAR,y1:yearOf(s),pp0:0,leg,back,evs:new Set(),snd:0};
   HOV=null;showLeg(from,to);musicFor(to);MUSC=null;mood('reise');if(!delay){travelSound(dur);sfx('flug',{dur});anim.snd=1}}
 const flightDur=(i,j)=>{const a=STN[i],b=STN[j],ang=gcAng(a.lat,a.lon,b.lat,b.lon)/RAD;return(RM?.6:1)*clamp(5.2+ang/26+Math.abs(j-i-1)*.8,5.5,10.5)};
 function goStop(i){if(busy())return;if(i<0)return;cardClose(1);stepOff();if(i>=NST()){if(PL.a>0)rise(toEnd);else toEnd();return}if(i===cur)return;
@@ -3975,8 +3983,8 @@ const turnable=e=>!SOLO&&!inPlace()&&!(e&&(e.tap||e.fixed));
 const pannable=e=>inPlace()&&!(e&&(e.tap||e.drag));
 function ptrCur(){if(busy())return'';const e=EX.ex;if(drag&&drag.mv>=4&&((e&&e.drag)||turnable(e)||pannable(e)))return'grabbing';if(PL.hov)return'pointer';return(e&&e.drag)||turnable(e)||pannable(e)?'grab':e&&e.tap?'pointer':''}
 const PTS=new Map(),span=()=>{const p=[...PTS.values()];return Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1])||1};
-cv.addEventListener('pointerdown',ev=>{PTS.set(ev.pointerId,[ev.clientX,ev.clientY]);if(ev.pointerType==='touch')document.body.classList.add('touch');if(mode==='open'){openHurry();return}if(mode==='end'){endHurry();return}if(mode!=='tour')return;
-  if(anim&&!scrub){hurry();return}if(PL.hop){hopHurry();return}if(busy())return;
+cv.addEventListener('pointerdown',ev=>{PTS.set(ev.pointerId,[ev.clientX,ev.clientY]);if(ev.pointerType==='touch')document.body.classList.add('touch');if(mode==='open'||mode==='end'){press(tapHow(ev),ev);return}if(mode!=='tour')return;
+  if(anim&&!scrub||PL.hop){press(tapHow(ev),ev);return}if(busy())return;
   if(PTS.size===2){pinch={d:span(),z:UZT,sz:PL.S?PL.S.cam.z:1};drag=null;return}
   drag={x:ev.clientX,y:ev.clientY,mv:0};try{cv.setPointerCapture(ev.pointerId)}catch(e){}});
 function placeZoom(f){const S=PL.S,T=PL.limT||S.home,z0=S.cam.z;S.cam.z=clamp(z0*f,Math.min(T.z,z0),Math.max(T.z*ZR,z0));if(PL.limT)limCam(S,PL.limT.x,PL.limT.y);S.zt=NOW;PL.user=NOW;el.hint.classList.remove('on')}
@@ -3998,7 +4006,7 @@ const endDrag=ev=>{PTS.delete(ev.pointerId);if(pinch){if(PTS.size<2)pinch=null;d
   const d=drag;drag=null;G.rel=NOW;if(d&&d.mv<6&&ev.type==='pointerup'&&!busy()){const e=EX.ex,h=placeHit(ev.clientX,ev.clientY);
     if(e&&e.tap){EX.user=true;e.tap(EX,ev.clientX,ev.clientY)}
     else if(h==='tap'){const b=beat(),S=PL.S,p=S.un(ev.clientX,ev.clientY);try{b.q.tap(S,p[0],p[1])}catch(er){console.error(er)}}
-    else if(phase==='arr'||phase==='intro'||phase==='read')next()}};
+    else if(phase==='arr'||phase==='intro'||phase==='read')press(tapHow(ev),ev)}};
 cv.addEventListener('pointerup',endDrag);cv.addEventListener('pointercancel',endDrag);
 /* the wheel zooms the camera (the globe's, or the place's). It never changes the station. (A text too long for the window scrolls instead.) */
 function zoomBy(f){if(inPlace()&&pannable(EX.ex)){placeZoom(f);return}UZT=clamp(UZT*f,ZMIN,ZMAX);el.hint.classList.remove('on')}
@@ -4008,12 +4016,12 @@ window.addEventListener('wheel',ev=>{if(mode!=='tour')return;const t=ev.target;
 /* keys: space and the arrows move through the journey. A control reached with Tab keeps its own keys (space on a button, arrows on a slider);
    a held key does not race through several beats. Escape closes a card */
 window.addEventListener('keydown',ev=>{if(ev.metaKey||ev.ctrlKey||ev.altKey)return;const t=ev.target,tag=t&&t.tagName,on=mode==='tour'||mode==='open';
-  if(ev.key==='ArrowRight'&&tag!=='INPUT'||ev.key==='PageDown'||(ev.key===' '&&tag!=='BUTTON')){if(on){ev.preventDefault();if(!ev.repeat)next()}}
+  if(ev.key==='ArrowRight'&&tag!=='INPUT'||ev.key==='PageDown'||(ev.key===' '&&tag!=='BUTTON')){if(on||mode==='end'&&waits()){ev.preventDefault();if(!ev.repeat)press('key',ev)}}
   else if(ev.key==='ArrowLeft'&&tag!=='INPUT'||ev.key==='PageUp'){if(on){ev.preventDefault();if(!ev.repeat)prev()}}
   else if(ev.key==='Escape'&&PL.card&&beat().t!=='step'){cardClose()}
   else if(mode==='tour'&&!busy()&&(ev.key==='+'||ev.key==='='))zoomBy(1.3);else if(mode==='tour'&&!busy()&&ev.key==='-')zoomBy(1/1.3);else if(mode==='tour'&&ev.key==='0'){UZT=1;if(PL.S)PL.S.cam.z=PL.S.home.z}
   else if(ev.key==='m'||ev.key==='M')el.snd.click()});
-$('s-next').addEventListener('click',next);$('s-prev').addEventListener('click',prev);$('wb').addEventListener('click',()=>{if(!busy())weltOpen()});$('cd-x').addEventListener('click',()=>cardClose());
+$('s-next').addEventListener('click',ev=>press(tapHow(ev),ev));$('s-prev').addEventListener('click',prev);$('wb').addEventListener('click',()=>{if(!busy())weltOpen()});$('cd-x').addEventListener('click',()=>cardClose());
 function showChrome(on){el.shade.classList.toggle('on',on);el.ruler.classList.toggle('on',on);el.clock.classList.toggle('on',on)}
 
 /* the language changed: every text that is on screen right now is set again from its source */
@@ -4063,6 +4071,9 @@ function frameTour(){if(QP.d&&!busy()){const d=QP.d;QP.d=0;if(NOW-QP.t<2.5)d>0?n
   if(e&&e.draw)e.draw(EX);
   ptFlush();exBig(e);
   rulerCursor(clockTick());cv.style.cursor=ptrCur()}
+/* the opening until the globe, and the ending until its words: they play by themselves (f1-warten.js) */
+function waitFilm(){const T=SHORE.T;if(mode==='open')return opRate===1&&!opHold&&opT<T.MEET-.6?[NOW-opT,NOW-opT+T.OPEN]:null;
+  return!endOn&&endRate===1&&NOW-endT>T.IN&&NOW-endT<T.WORDS-1.2?[endT,endT+T.WORDS]:null}
 let TOFF=0,LOADT=0;
 /* ---------- the opening: the shore, then the view rises and the horizon becomes the globe (the scene is c-shore.js) ---------- */
 /* opGlass / endGlass: sfx('fernrohr') once when the traveller raises the spyglass (SHORE.T.IN − 2 into the opening, SHORE.T.IN into the ending) */
@@ -4111,6 +4122,7 @@ function step(ts){
     else if(mode==='tour'){frameTour();if(fadeIn)veil(1-smooth(fadeIn,fadeIn+1.2,NOW))}
     else if(mode==='end')endStep();
     else if(mode==='gal'){glBlank();g.clearRect(0,0,W,H);g.fillStyle='#05060b';g.fillRect(0,0,W,H);if(GAL[galName])GAL[galName](NOW)}
+    waitTick();
   }catch(err){if(!step.err){step.err=1;console.error('frame',err&&err.stack||err);if(window.__oops)window.__oops(err&&err.message||err)}}}
 /* frame timing for the tests (test/perf.mjs): per frame [start ms, work ms, ms since the last frame]; PF.sync: wait for the drawing */
 const PF={a:[],last:0,first:0,sync:0},PX=new Uint8Array(4);
@@ -4132,7 +4144,7 @@ function resize(){DPR=Math.min(window.devicePixelRatio||1,2);W=window.innerWidth
   if(phase)fit(true);glResize()}
 /* the start: the title goes dark, the sound begins, the opening runs */
 let fadeIn=0;
-function freshJourney(){HOV=null;BEATS=[];BI=0;STP={};Object.assign(PL,{a:0,tw:null,hop:null,k:-1,S:null,camT:null,ret:null,retT:0,found:{},card:null,hov:null,emb:null});ZD=1;bandsTo(0);$('card').hidden=true;setPhase('');showChrome(false);anim=null;scrub=false;EX.ex=null;EX.i=-1;cur=0;view=0;SEEN.clear();FLY=null;UZ=UZT=AZ=ZS=1;hideM=0;pinA=0;fadeIn=0;settle.once=0;
+function freshJourney(){HOV=null;BEATS=[];BI=0;STP={};Object.assign(PL,{a:0,tw:null,hop:null,k:-1,S:null,camT:null,ret:null,retT:0,found:{},card:null,hov:null,emb:null});ZD=1;bandsTo(0);$('card').hidden=true;setPhase('');showChrome(false);anim=null;scrub=false;EX.ex=null;EX.i=-1;cur=0;view=0;SEEN.clear();WT.done.clear();FLY=null;UZ=UZT=AZ=ZS=1;hideM=0;pinA=0;fadeIn=0;settle.once=0;
   el.coda.classList.remove('on');glc.style.visibility='';cv.style.opacity=1}
 function begin(){placeForget();el.intro.classList.remove('dim');el.intro.classList.add('dark');journeyUI();freshJourney();startAudio(.75);
   setTimeout(()=>{mode='open';opT=0;opRate=1;opRise=0;opGlass=0;opHold=false;t0=performance.now()/1000+TOFF;el.intro.classList.add('gone');$('snd-open').hidden=false;sndText()},700)}
@@ -4167,6 +4179,76 @@ function toHub(){if(leaving)return;leaving=1;const I=el.intro,a=document.activeE
   try{SND.open.animate([{opacity:1},{opacity:0}],{duration:500,fill:'forwards'})}catch(e){}
   I.inert=true;I.classList.remove('dark');I.classList.add('dim','gone');void I.offsetWidth;I.classList.remove('gone');
   setTimeout(go,HOME*1000+100)}
+
+/* ===== f1-warten.js ===== */
+/* ---------- the next button waits while something plays by itself (Version 85; the user's wish of 2026-12-16) ----------
+   While a flight, a way down, a change of place, a slider that runs by itself or the action of a step plays, "Weiter" is grey and fills
+   slowly: that is how far it is. One press (the button, a key, a tap on the picture) then only says how to skip; two presses within WT.two
+   ms skip: the rest of a flight or a way down in under a second, else on to the next step. What does not end by itself (waves, clouds,
+   breathing) never makes it wait, nor does a text: PLAY (f2-dauer.js) says how many seconds each step acts. A step that has played once
+   does not wait again, and an exhibit whose controls the viewer has taken over is free at once.
+   This file is the same in erde, staat, klima and welten; Tsukimi has its own. */
+const WT={on:false,p:-1,t:-1e9,tm:0,tell:0,two:520,done:new Set()};
+const beatKey=b=>b.t==='step'?(b.welt||b.steck?'heft':String(b.q&&b.q.id||'?')):b.t==='arr'?'an':b.t==='intro'?'zu'+b.sc+(BEATS.find(q=>q.t==='intro'&&q.sc===b.sc)===b?'':'b'):(b.t==='read'?'text':'bild')+b.k;
+const waitKey=()=>STN[cur].n+':'+BI;
+/* how long beat b acts, in seconds from its start */
+function playOf(b){const P=PLAY[STN[cur].n];let s=P&&P[beatKey(b)]||0;if(b.t==='show'&&EX.ex)EX.auto.forEach(a=>{if(a)s=Math.max(s,(a[3]||.6)+a[2])});return s}
+/* what plays by itself now: [from, to] in NOW seconds, or null */
+function waitSpan(){
+  if(mode==='open'||mode==='end')return waitFilm();
+  if(mode!=='tour'||scrub||!phase)return null;
+  if(anim)return[anim.w0!=null?anim.w0:anim.start,anim.start+anim.dur];
+  if(HOV||!BEATS.length)return null;
+  const b=beat(),h=PL.hop,T=PL.tw;let to=0;if(h)to=h.t0+h.dur;if(T)to=Math.max(to,T.t0+T.dur);
+  if(!WT.done.has(waitKey())&&!(b.t==='show'&&EX.user)){const s=playOf(b);if(s)to=Math.max(to,(b.t==='show'?EX.t0:PL.stT)+s)}
+  return to>NOW?[Math.min(PL.stT,NOW),to]:null}
+const waits=()=>!!waitSpan();
+const tapHow=ev=>ev.detail===0&&ev.type==='click'?'key':ev.pointerType==='mouse'?'mouse':ev.pointerType==='touch'||document.body.classList.contains('touch')||matchMedia('(hover:none)').matches?'touch':'mouse';
+const waitTell=how=>how==='key'?(LANG?'Press twice to skip':'Zweimal drücken zum Überspringen'):
+  how==='touch'?(LANG?'Double-tap to skip':'Doppelt tippen zum Überspringen'):
+  LANG?'Double-click to skip':'Doppelklick zum Überspringen';
+/* every press that means "go on" comes here. Two presses are judged by when they were made (the event's own time stamp), not by when a busy
+   page gets round to them; a double click the system itself calls one (detail 2, its speed is the viewer's setting) counts too */
+function press(how,ev){if(!waits()){WT.t=-1e9;tellOff();next();return}
+  const t=ev&&ev.timeStamp||performance.now();clearTimeout(WT.tm);if(t-WT.t<WT.two||ev&&ev.detail===2&&WT.t>0){WT.t=-1e9;tellOff();skip();return}
+  WT.t=t;WT.tm=setTimeout(()=>{if(waits())tellOn(how||'mouse')},WT.tell?0:300)}
+/* the rest of what plays in under a second, or on to the next step */
+function skip(){if(mode==='tour'&&!anim&&!HOV){WT.done.add(waitKey());
+    if(PL.hop){hopHurry();return}const T=PL.tw;if(T&&!T.block){const p=clamp((NOW-T.t0)/T.dur),left=T.dur*(1-p);if(left>.6){const d=.6/(1-p);T.t0=NOW-p*d;T.dur=d}return}}
+  next()}
+/* how to skip: on the button where it stands, else (opening, ending) in a line at the bottom */
+function tellOn(how){const s=waitTell(how),nx=$('s-next');WT.tell=1;clearTimeout(WT.to);if(mode==='tour'){nx.textContent=s;nx.classList.add('tell')}else{const e=$('skp');e.textContent=s;e.classList.add('on')}WT.to=setTimeout(tellOff,2200)}
+function tellOff(){clearTimeout(WT.tm);clearTimeout(WT.to);if(!WT.tell)return;WT.tell=0;$('skp').classList.remove('on');$('s-next').classList.remove('tell');if(phase)navLabels()}
+/* once a frame: the look of the button */
+function waitTick(){const s=waitSpan(),on=!!s,nx=$('s-next');
+  if(on!==WT.on){WT.on=on;WT.p=-1;nx.classList.toggle('wait',on);nx.setAttribute('aria-disabled',on?'true':'false');if(on)nx.title=waitTell('mouse');else nx.removeAttribute('title');
+    if(!on){tellOff();if(mode==='tour'&&!anim&&!HOV&&!scrub&&BEATS.length)WT.done.add(waitKey())}}
+  if(on){const p=Math.round(clamp((NOW-s[0])/Math.max(.1,s[1]-s[0]))*200)/200;if(p!==WT.p){WT.p=p;nx.style.setProperty('--w',p)}}}
+
+/* ===== f2-dauer.js ===== */
+/* ---------- how many seconds each step acts by itself (Version 85) ----------
+   Measured, not guessed: werkzeug/nacht/w8 (spiel.mjs films every step for a minute with the simulated clock, tabelle.py takes the first
+   connected action, that is the movement above what still moves in the last 25 s; HAND in tabelle.py lists the few values read in the
+   source instead: of a demonstration that repeats, the first round). The camera's way to the step counts. Sliders that run by themselves are
+   added by the engine (f1-warten.js). Station number: {step: seconds}; an = the arrival, zu1 = the way to place 1
+   (zu1b = the second visit), bild0 = exhibit 0, heft = the notebook page at the end.
+   After a change to a step's action: measure that station again, or set its number here by hand. */
+const PLAY={
+ 1:{schiff:3.2,plan:3.7,bild0:3.5,bleibt:4.7,bild1:6.4,gehen:3.7,grund:2.9,heft:2},
+ 2:{drei:3.5,kerl:2.2,volk:5.4,zu1:6,bild0:10.2,fische:3.5,zu0:11.5},
+ 3:{licht:3.2,ebene:3.9,seiten:3.7,bild0:8.7,zu1:6.4,timur:7.7,wechsel:3.5,abgaben:4.4,heft:3.2},
+ 4:{zwillinge:2.7,london:4.4,ohne:4.7,riese:4.7,bild0:10.8,truhe:5,worte:2.4,heft:1.7},
+ 5:{liste:3.4,truhe:3.9,eigentum:4,bild0:17.7,heim:7.2,knecht:2,anspruch:3.5,heft:1.9},
+ 6:{frei:11.5,bild0:8.2,zwang:6.2,nacht:12.5,zu1:2.4,bild1:7.4,gezwungen:5.2},
+ 7:{wohlstand:3.5,bild0:5.5,bild1:8.4,wirksam:4.2,schutz:8.5,heft:1.9},
+ 8:{laeden:4.9,zu1:2.2,bild0:15,zu0:8,bild1:4.2,recht:5.9,zu1b:1.9,boehm:3.4,lohn:2.5,heft:2.4},
+ 9:{maerz:4.7,plakat:10.4,brot:14,bild0:12.2,mai:8.9,bank:8.7,maschine:9.9,heft:2.5},
+ 10:{stadt:13.7,mittel:5,begriffe:4.4,gruende:4.5,bild0:11.4,bretter:8.5,wofuer:5.9,glaube:5,heft:4},
+ 11:{an:6.4,kokam:8.5,komaerz:5.2,zu1:10.5,zu0:5.2,bild0:3.4,zu2:9.9,zu3:7.4,kozwang:3.4,kogleich:4.9,heft:2.9},
+ 12:{an:4.9,versprechen:4.7,gehen:3.5,tueren:4.5,hayek:4.2,bild0:10.2,zinn:6.7,hebel:4.7,heft:4},
+ 13:{rwTugend:6,rwSchleier:3.7,bild0:10.9,zu1:7.7,bild1:10,rwPruefR:6,rwPruefN:5.7,heft:2.9},
+ 14:{an:5.9,zaehlen:23.5,winter:4.2,ostrom:4.7,bild0:17.2,hardin:2,grenze:4.4,gesetz:11.7},
+ 15:{an:1.5,gilt:5.2,eigentum:5.7,geld:3.9,zweck:5.2,frei:5,gleich:10.5,bild0:4.7,gewalt:7.2,wollen:4.7,finanzamt:5.7,rathaus:5.2,bild1:3.5,ampel:6.2,heft:4.4}};
 
 /* ===== g-audio.js ===== */
 /* ---------- sound (forked from Tsukimi's g-audio.js): this piece's own score, and soft synthesised effects ----------
@@ -9734,6 +9816,10 @@ window.__dbg={
   pfa:t0=>PF.a.filter(f=>f[0]>=t0),
   /* ready: the step has settled — no flight, hop or fade, the place fully in (or out), the camera at the step's goal (unless the viewer
      dragged after the step began), the free part no longer easing, no tween, no press waiting; the tests wait for it (twice in a row) */
+  /* the waiting next button (f1-warten.js): does it wait, how many seconds still, the step's key, whether it says how to skip; keys(): the
+     keys of this station's steps; waited(): this station's steps count as played */
+  wait:()=>{const s=waitSpan();return{on:waits(),left:s?+(s[1]-NOW).toFixed(2):0,key:BEATS.length&&STN[cur]?beatKey(beat()):null,bi:BI,play:BEATS.length?playOf(beat()):0,grey:$('s-next').classList.contains('wait'),tell:WT.tell,text:$('s-next').textContent,skp:$('skp').classList.contains('on')?$('skp').textContent:''}},
+  keys:()=>BEATS.map(beatKey),waited:()=>{for(let i=0;i<BEATS.length;i++)WT.done.add(STN[cur].n+':'+i)},
   pl:()=>{const S=PL.S,f=PL.FR;const ready=(()=>{if(busy()||PL.tw||PL.hop||anim||QP.d)return false;if(S&&PL.a>0&&PL.a<.999)return false;
       if(S&&PL.a>.5&&cacheBusy(S))return false;
       const fr=stage();if(f&&['x0','x1','y0','y1'].some(q=>Math.abs(fr[q]-f[q])>.5))return false;
