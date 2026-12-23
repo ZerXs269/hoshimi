@@ -4614,7 +4614,7 @@ TS[9].ex=[
    if(wide){const gr=g.createLinearGradient(0,0,W*.60,0);gr.addColorStop(0,`rgba(2,3,8,${.94*a})`);gr.addColorStop(.55,`rgba(2,3,8,${.78*a})`);gr.addColorStop(1,'rgba(2,3,8,0)');g.fillStyle=gr;g.fillRect(0,0,W*.60,H)}
    const la=a*s.li*smooth(.9,1.8,E.t),q=la>.02&&C.at([boat[0],h+1.62,boat[2]]);if(q)label(__t('zwei Menschen in einem Schlauchboot'),q[0],q[1]-16,la,'center',LAMP);
    const t=NOW-(s.dec||s.nu),fl=s.P&&s.li<.25&&t<5?smooth(.15,.7,t)*(1-smooth(3,5,t)):0,n=fl>.02&&C.at(s.P);if(n)label(s.dec?__t('drei Ringe auf einmal: ein Proton?'):__t('nur ein Neutrino'),n[0],n[1]+20,a*fl,'center',s.dec?LAMP:'150,200,255');
-   label(__t('Der Tank von innen · 39 Meter breit, 41 Meter hoch'),E.x,E.y+Math.min(AX()*.78,RO*.95)+20,a*.85*s.li*smooth(.7,1,s.z))}}];
+   label(__t('Der Tank von innen · 39 Meter breit, 41 Meter hoch'),E.x,wide?E.y+Math.min(AX()*.78,RO*.95)+20:112,a*.85*s.li*smooth(.7,1,s.z))}}];
 
 /* ===== black holes ===== */
 const BHX=[[3.7e-8,1.67,.42,1.9],[1,6.2e-8,.72,1],[4.3e6,1.4e-14,1.08,.55],[6.6e10,9e-19,1.5,.3]];
@@ -4636,7 +4636,7 @@ TS[11].ex=[
  big:E=>{const z=E.s.z||0;return cap(z<.5?__t('Alle Zeit'):p10(Math.round(z),true)+__t('-fach'),z<.5?__t('vom Urknall bis zur Dunklen Ära auf einer Linie'):z<89?__t('vergrößert · noch nichts zu sehen: Das Zeitalter der Sterne ist immer noch zu schmal'):z<93.6?__t('da ist es: das Zeitalter der Sterne, alle 100 Billionen Jahre'):__t('und darin, ganz am Anfang: heute'))},
  draw:E=>{const s=E.s,a=E.m,w=AX()*1.8,x0=E.x-w/2,y=E.y+RO*.05;if(s.z==null)s.z=0;s.z=Math.min(95.6,s.z+DT*(E.held?3+s.z*.14:E.user?0:.8+s.z*.05));const top=106-s.z,X=l=>x0+w*Math.pow(10,l-top);
    seg(x0,y,x0+w,y,a*.8,INK,1.6);seg(x0,y-9,x0,y+9,a*.8);label(__t('Urknall'),x0,y+24,a*.7,'left');label(years(top),x0+w,y+24,a*.8,'right');
-   for(let k=Math.floor(top);k>top-3;k--){const x=X(k);if(x<x0+6)break;seg(x,y-5,x,y+5,a*.6);if(x<x0+w-70&&x>x0+50)label(years(k),x,y+24,a*.45)}
+   for(let k=Math.floor(top);k>top-3;k--){const x=X(k);if(x<x0+6)break;seg(x,y-5,x,y+5,a*.6);const q=smooth(92,112,x-x0)*smooth(106,128,x0+w-x)*smooth(.5,.56,top-k);if(q>0)label(years(k),x,y+24,a*.45*q)}
    const xs=Math.min(X(14),x0+w);if(xs-x0>.6){seg(x0,y,xs,y,a,LAMP,4);label(__t('Zeitalter der Sterne'),x0+Math.min(xs-x0,w)/2,y-20,a*smooth(8,40,xs-x0),'center',LAMP)}
    const xn=X(10.14);if(xn-x0>3&&xn<x0+w){seg(xn,y-13,xn,y+13,a,'255,255,255',1.6);label(__t('heute'),xn,y-24+(-18),a)}
    if(s.z<88)label(__t('hier irgendwo'),x0+3,y-20,a*(.5+.3*Math.sin(NOW*2)),'left',LAMP)}}];
